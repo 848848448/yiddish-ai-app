@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.3.0
+- The app is now in English, with a clean new design in the style of today's AI apps: a white screen, answers as plain text, and one simple message bar.
+- Conversation history: your chats are saved automatically — reopen any of them from the side menu.
+- New chat button, in the top bar and the side menu.
+- Copy, share and regenerate buttons under every answer.
+- Stop button while an answer is being written.
+- The AI now remembers your conversation, so you can ask follow-up questions.
+
 ## 0.2.0
 - A brand-new look, and a new name: the app is now called Yiddish AI, with a premium gradient icon to match.
 - Redesigned chat screen in the style of today's top AI apps: a soft warm background, deep-green message bubbles with white text, and clean white answer bubbles with a soft shadow.

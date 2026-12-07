@@ -1,16 +1,20 @@
 # Yiddish AI — Android app
 
-Yiddish AI is the Yiddish voice assistant: one RTL chat screen. Type a question in
-Yiddish, or tap the big mic button and speak — the app hears the Yiddish
-(Whisper), thinks (the big free model on Workers AI) and answers in
-Yiddish. Built exactly on the dispatch-app pattern (same Gradle setup,
-same self-update machinery, same release flow).
+Yiddish AI is the Yiddish voice assistant: one chat screen with an
+English, LTR interface in the style of today's AI apps (the answers
+themselves are in Yiddish). Type a question, or tap the mic button and
+speak — the app hears the Yiddish (Whisper), thinks (the big free model
+on Workers AI) and answers in Yiddish. Conversations are saved on the
+phone and reopen from the side drawer; typed questions send the recent
+conversation history, so the AI remembers the chat. Built exactly on
+the dispatch-app pattern (same Gradle setup, same self-update
+machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.2.0 (versionCode 2)
+- **version:** 0.3.0 (versionCode 3)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
-  - `POST /api/chat` — JSON `{"message": "..."}` → `{"answer": "..."}`
-  - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}`
+  - `POST /api/chat` — JSON `{"message": "...", "history": [{"role": "user"|"assistant", "content": "..."}]}` → `{"answer": "..."}` (history optional; server keeps the last 10 turns)
+  - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}` (voice turns are single-shot — no history field)
 
 ## Layout
 
@@ -26,14 +30,16 @@ app/
   src/main/
     AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES; label = @string/app_name ("Yiddish AI", res/values/strings.xml — the ONE place the display name lives)
     java/com/yiddishai/app/
-      MainActivity.kt             the chat screen: bubbles, composer, big mic, record flow
-      Api.kt                      /api/chat + /api/hear (HttpURLConnection, background thread)
+      MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill, mic, stop/regenerate
+      Api.kt                      /api/chat (with history) + /api/hear (HttpURLConnection, background thread, cancellable Handle)
+      Store.kt                    local conversation storage (SharedPreferences JSON: chats, titles, current id)
       Recorder.kt                 MediaRecorder → AAC m4a, 16 kHz mono, 120 s cap, cacheDir
-      Ui.kt                       design system (framework views, light/dark from system)
+      Ui.kt                       design system v3 (framework views, ChatGPT-style flat look, light/dark from system)
       Update.kt                   self-update check/download/install (dispatch pattern)
-      UpdateActivity.kt           the updates screen (Yiddish, RTL)
+      UpdateActivity.kt           the updates screen (English; one stage container, whole-content state swaps)
+      SettingsActivity.kt         settings: version, check for updates, clear all conversations
     res/
-      drawable/                   mic/send/stop/update/check/chat icons + the brand mark (ic_launcher_foreground: white bubble + dots + spark; ic_launcher_background: layered-vector gradient)
+      drawable/                   mic/send/stop/update/check/chat/menu/new-chat/copy/share/refresh/settings/arrow-up icons + the brand mark (ic_launcher_foreground: white bubble + dots + spark; ic_launcher_background: layered-vector gradient)
       mipmap-anydpi-v26/          adaptive launcher icon (brand mark on the gradient background)
       values/colors.xml           launcher background colour (legacy; the adaptive icon uses the drawable above)
       values/strings.xml          app_name = "Yiddish AI" — the display name lives here only
