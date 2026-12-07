@@ -1,5 +1,8 @@
 # Release Notes
 
+## 0.5.0
+- The voice fixer learns from your corrections: if a voice message was heard wrong, long-press it, choose "Fix what I said", and type what you really said — the app remembers it and gets it right next time.
+
 ## 0.4.0
 - Answers can be spoken aloud: tap the speaker under any answer to hear it read in a Hebrew voice — and in Settings you can have every answer spoken automatically.
 - Ask about a photo: attach a picture from the camera or the gallery and ask about it in Yiddish.

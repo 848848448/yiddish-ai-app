@@ -16,10 +16,11 @@ on the dispatch-app pattern (same Gradle setup, same self-update
 machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.4.0 (versionCode 4)
+- **version:** 0.5.0 (versionCode 5)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
   - `POST /api/chat` — JSON `{"message": "...", "history": [{"role": "user"|"assistant", "content": "..."}], "stream": true}` → plain `{"answer": "..."}`, or with `"stream": true` a `text/event-stream` of `data:` chunks (`choices[0].delta.content`, ends with `data: [DONE]`); the server also injects live weather (Monroe NY) and live news headlines when the question is about them (history optional; server keeps the last 10 turns)
-  - `POST /api/listen` — raw m4a bytes → `{"heard": "..."}` (transcription only; the app then answers via `/api/chat`, so voice turns carry history)
+  - `POST /api/listen` — raw m4a bytes → `{"heard": "...", "raw": "..."}` (the server's learning fixer corrects the raw Whisper output into "heard"; "raw" is what the hearer actually wrote — the app keeps it on the message so a wrong fix can be corrected; the app then answers via `/api/chat`, so voice turns carry history)
+  - `POST /api/fix` — JSON `{"heard": "<the raw words>", "meant": "<the correct Yiddish>"}` → `{"ok": true}` (teaches the fixer one correction pair; long-press a voice message → "Fix what I said")
   - `POST /api/see` — JSON `{"image": "<base64 jpeg>", "question": "...", "history": [...]}` → `{"seen": "...", "answer": "..."}` (the app downscales photos to max 1024px / JPEG 80 before sending; the server rejects very large images)
   - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}` (still live for the demo page; the app no longer uses it)
 
@@ -37,9 +38,9 @@ app/
   src/main/
     AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES + POST_NOTIFICATIONS + SCHEDULE_EXACT_ALARM; label = @string/app_name ("Yiddish AI", res/values/strings.xml — the ONE place the display name lives)
     java/com/yiddishai/app/
-      MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo turns, stop/regenerate
-      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen + /api/see (HttpURLConnection, background thread, cancellable Handle)
-      Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo paths, titles, current id) + the speak-auto setting
+      MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo turns, stop/regenerate, "Fix what I said" corrections
+      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see (HttpURLConnection, background thread, cancellable Handle)
+      Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo paths and the hearer's raw words, titles, current id) + the speak-auto setting
       Recorder.kt                 MediaRecorder → AAC m4a, 16 kHz mono, 120 s cap, cacheDir
       Speaker.kt                  on-device TTS (Hebrew voice) for speaking answers; queued while the engine warms up, plain failure callback when no voice exists
       Photos.kt                   photo import: downscale to 1024px, EXIF rotation, JPEG 80 into files/photos/, thumbnails
