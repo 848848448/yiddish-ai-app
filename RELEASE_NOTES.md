@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.8.0
+- Memory: Yiddish AI now remembers facts about you across chats. Say "remember that…" in a chat and it keeps it; the new Memory screen in the side menu shows everything it remembers, lets you add facts yourself, and forgets any of them with one tap.
+- Organize your chats from the side menu: search your conversations, and long-press one to rename it, pin it to the top, share the whole conversation, or delete it.
+- Send up to 3 photos at once from the gallery and ask about all of them together — one answer covers them all.
+
 ## 0.7.0
 - Attach documents: send a text file or a PDF and ask about it in Yiddish — PDFs are read page by page (first 3 pages).
 - Reminders from chat: ask in plain words — "remind me tomorrow at 8" — and the reminder is set on your phone automatically.
