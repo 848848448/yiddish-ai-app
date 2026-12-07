@@ -3,17 +3,20 @@ package com.yiddishai.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Outline
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -21,6 +24,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -30,15 +34,20 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
 
 /**
  * Yiddish AI — one chat screen, English UI, LTR, in the style of
- * today's AI apps. Type a question or tap the mic and speak: the
- * worker hears it (Whisper), thinks (the big free model) and answers
- * in Yiddish. Conversations are saved automatically (see [Store]) and
- * reopen from the side drawer; typed questions carry the conversation
- * history so the AI remembers what was said. Errors surface as one
+ * today's AI apps. Type a question, speak it, or attach a photo:
+ * the worker hears (Whisper), sees (the vision model), thinks (the
+ * big free model) and answers in Yiddish — streamed in word by word,
+ * and speakable aloud with the phone's own voice. Conversations are
+ * saved automatically (see [Store]) and reopen from the side drawer;
+ * every turn — typed, spoken or photo — carries the conversation
+ * history, so the AI remembers what was said. Errors surface as one
  * short clean line — never raw error text.
  */
 class MainActivity : Activity() {
@@ -46,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var messagesBox: LinearLayout
     private lateinit var input: EditText
+    private lateinit var attachBtn: FrameLayout
     private lateinit var micBtn: FrameLayout
     private lateinit var micIcon: ImageView
     private lateinit var sendBtn: FrameLayout
@@ -70,6 +80,31 @@ class MainActivity : Activity() {
     private var lastAssistantRow: View? = null
     private var regenBtn: View? = null
     private var drawerOpen = false
+
+    // ---- streaming state: the live answer row being filled word by word ----
+    private var liveRow: View? = null
+    private var liveTv: TextView? = null
+    private var liveCol: LinearLayout? = null
+    private val streamText = StringBuilder()
+    private var streamDirty = false
+
+    private val streamTick = object : Runnable {
+        override fun run() {
+            val tv = liveTv
+            if (tv != null && streamDirty) {
+                tv.text = streamText.toString()
+                streamDirty = false
+                scrollDown()
+            }
+            if (liveTv != null) handler.postDelayed(this, 60)
+        }
+    }
+
+    // ---- speaking state: which answer is being read aloud right now ----
+    private var speakingMsg: Store.Msg? = null
+    private var speakingIv: ImageView? = null
+
+    private var pendingCameraFile: File? = null
 
     private lateinit var recorder: Recorder
     private var recording = false
@@ -103,6 +138,21 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Ui.init(this)
         recorder = Recorder(this)
+        Speaker.init(this)
+        Speaker.onFinished = { id ->
+            runOnUiThread {
+                val m = speakingMsg
+                if (m != null && speakId(m) == id) clearSpeakingUi()
+            }
+        }
+        Speaker.onUnavailable = {
+            runOnUiThread {
+                if (speakingMsg != null) {
+                    clearSpeakingUi()
+                    Toast.makeText(this, "Voice is not available on this phone", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         convs = Store.load(this)
         storeGen = Store.dataGen(this)
         val savedId = Store.currentId(this)
@@ -131,7 +181,9 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(typingTick)
+        handler.removeCallbacks(streamTick)
         handle?.cancel()
+        Speaker.shutdown()
         if (recording) {
             recording = false
             handler.removeCallbacks(tick)
@@ -205,13 +257,20 @@ class MainActivity : Activity() {
         recRow.visibility = View.GONE
         zone.addView(recRow)
 
-        // the composer: ONE floating pill — field, mic, send, stop
+        // the composer: ONE floating pill — attach, field, mic, send, stop
         val pill = Ui.row(this)
         pill.gravity = Gravity.BOTTOM
         pill.background = Ui.rounded(this, Ui.PILL, 26)
         pill.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6))
         pill.layoutParams = Ui.matchWrap()
         zone.addView(pill)
+
+        attachBtn = FrameLayout(this)
+        val attachIcon = Ui.icon(this, R.drawable.ic_attach, Ui.TEXT, 23)
+        attachIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 23), Ui.dp(this, 23), Gravity.CENTER)
+        attachBtn.addView(attachIcon)
+        attachBtn.setOnClickListener { onAttachTap() }
+        pill.addView(attachBtn, LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
 
         input = EditText(this)
         input.hint = "Ask anything…"
@@ -312,6 +371,19 @@ class MainActivity : Activity() {
         divWrap.addView(Ui.hairline(this))
         drawer.addView(divWrap)
 
+        val rm = Ui.row(this)
+        rm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
+        rm.addView(Ui.icon(this, R.drawable.ic_alarm, Ui.TEXT, 21))
+        val rmt = Ui.text(this, "Reminders", 15f, Ui.TEXT)
+        rmt.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        rm.addView(rmt)
+        rm.isClickable = true
+        rm.setOnClickListener {
+            closeDrawer()
+            startActivity(Intent(this, RemindersActivity::class.java))
+        }
+        drawer.addView(rm)
+
         val st = Ui.row(this)
         st.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
         st.addView(Ui.icon(this, R.drawable.ic_settings, Ui.TEXT, 21))
@@ -395,6 +467,12 @@ class MainActivity : Activity() {
         regenBtn = null
         typingTv = null
         handler.removeCallbacks(typingTick)
+        liveRow = null
+        liveTv = null
+        liveCol = null
+        streamText.setLength(0)
+        streamDirty = false
+        handler.removeCallbacks(streamTick)
         if (current.messages.isEmpty()) {
             buildEmptyState()
             return
@@ -470,7 +548,7 @@ class MainActivity : Activity() {
         val head = Ui.text(this, "What can I help with?", 22f, Ui.TEXT, true)
         head.gravity = Gravity.CENTER
         box.addView(head)
-        val sub = Ui.muted(this, "Type a question, or tap the mic and speak. I answer in Yiddish.", 14f)
+        val sub = Ui.muted(this, "Type a question, tap the mic and speak, or attach a photo. I answer in Yiddish.", 14f)
         sub.gravity = Gravity.CENTER
         sub.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), 0)
         box.addView(sub)
@@ -490,7 +568,8 @@ class MainActivity : Activity() {
     }
 
     // ================= message rows =================
-    private fun buildUserRow(msg: Store.Msg): LinearLayout {
+    private fun buildUserRow(msg: Store.Msg): View {
+        if (msg.photo != null) return buildPhotoUserRow(msg)
         val row = Ui.row(this)
         row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
         val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
@@ -501,6 +580,66 @@ class MainActivity : Activity() {
         row.addView(Ui.filler(this))
         row.addView(tv)
         return row
+    }
+
+    /** A photo turn: the photo (rounded thumbnail, tap for full screen) with the typed question under it. */
+    private fun buildPhotoUserRow(msg: Store.Msg): View {
+        val path = msg.photo!!
+        val row = Ui.row(this)
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
+        val col = Ui.col(this)
+        col.gravity = Gravity.END
+        val bmp = Photos.thumbnail(path, 540)
+        if (bmp != null) {
+            val iv = ImageView(this)
+            val size = Ui.dp(this, 180)
+            iv.layoutParams = LinearLayout.LayoutParams(size, size)
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            iv.setImageBitmap(bmp)
+            iv.clipToOutline = true
+            iv.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, v.width, v.height, Ui.dp(this@MainActivity, 16).toFloat())
+                }
+            }
+            iv.isClickable = true
+            iv.setOnClickListener { showFullPhoto(path) }
+            col.addView(iv)
+        } else {
+            // The stored file is gone — a calm placeholder instead of a hole.
+            val ph = Ui.text(this, "Photo", 14f, Ui.MUTED)
+            ph.gravity = Gravity.CENTER
+            ph.background = Ui.rounded(this, Ui.PILL, 16)
+            ph.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 180), Ui.dp(this, 120))
+            col.addView(ph)
+        }
+        if (msg.text.isNotBlank()) {
+            val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+            tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+            tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+            tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
+            tv.setOnLongClickListener { copyText(msg.text); true }
+            col.addView(tv, Ui.matchWrap(Ui.dp(this, 6), 0))
+        }
+        row.addView(Ui.filler(this))
+        row.addView(col)
+        return row
+    }
+
+    private fun showFullPhoto(path: String) {
+        val bmp = Photos.fullBitmap(path) ?: return
+        val dlg = Dialog(this)
+        val iv = ImageView(this)
+        iv.setImageBitmap(bmp)
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        iv.setBackgroundColor(Color.BLACK)
+        iv.setOnClickListener { dlg.dismiss() }
+        dlg.setContentView(iv)
+        dlg.window?.setLayout(
+            android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            android.view.WindowManager.LayoutParams.MATCH_PARENT
+        )
+        dlg.show()
     }
 
     private fun addUserRow(msg: Store.Msg) {
@@ -526,17 +665,23 @@ class MainActivity : Activity() {
         val tv = Ui.text(this, msg.text, 16f, Ui.TEXT)
         tv.setOnLongClickListener { copyText(msg.text); true }
         col.addView(tv)
+        attachAnswerActions(col, msg, withRegen)
+        messagesBox.addView(row)
+        lastAssistantRow = row
+    }
+
+    /** Copy · Share · Speak (· Regenerate on the latest answer) under an answer. */
+    private fun attachAnswerActions(col: LinearLayout, msg: Store.Msg, withRegen: Boolean) {
         val actions = Ui.row(this)
         actions.addView(Ui.actionBtn(this, R.drawable.ic_copy, "Copy") { copyText(msg.text) })
         actions.addView(Ui.actionBtn(this, R.drawable.ic_share, "Share") { shareText(msg.text) })
+        actions.addView(buildSpeakBtn(msg))
         if (withRegen) {
             val rb = Ui.actionBtn(this, R.drawable.ic_refresh, "Regenerate") { regenerate() }
             actions.addView(rb)
             regenBtn = rb
         }
         col.addView(actions)
-        messagesBox.addView(row)
-        lastAssistantRow = row
     }
 
     private fun addThinkingRow(): LinearLayout {
@@ -595,6 +740,54 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    // ================= speaking =================
+    private fun speakId(msg: Store.Msg): String = "a" + System.identityHashCode(msg)
+
+    private fun buildSpeakBtn(msg: Store.Msg): FrameLayout {
+        val isSpeaking = speakingMsg === msg
+        lateinit var btn: FrameLayout
+        btn = Ui.actionBtn(this, if (isSpeaking) R.drawable.ic_stop else R.drawable.ic_speaker, "Speak") {
+            toggleSpeak(msg, btn)
+        }
+        if (isSpeaking) speakingIv = btn.getChildAt(0) as? ImageView
+        return btn
+    }
+
+    private fun toggleSpeak(msg: Store.Msg, btn: FrameLayout) {
+        if (speakingMsg === msg) {
+            Speaker.stop()   // Speaker.onFinished flips the icon back
+            return
+        }
+        if (!Speaker.speak(speakId(msg), msg.text)) {
+            Toast.makeText(this, "Voice is not available on this phone", Toast.LENGTH_SHORT).show()
+            return
+        }
+        clearSpeakingUi()
+        speakingMsg = msg
+        speakingIv = btn.getChildAt(0) as? ImageView
+        speakingIv?.setImageResource(R.drawable.ic_stop)
+    }
+
+    private fun clearSpeakingUi() {
+        speakingIv?.setImageResource(R.drawable.ic_speaker)
+        speakingIv = null
+        speakingMsg = null
+    }
+
+    /** Before an auto-spoken answer's action row is built: prime its Speak button to show Stop. */
+    private fun primeAutoSpeak(msg: Store.Msg) {
+        if (Store.speakAuto(this)) {
+            clearSpeakingUi()
+            speakingMsg = msg
+        }
+    }
+
+    /** After the action row exists: start the primed auto-speak, or quietly give up. */
+    private fun runAutoSpeak(msg: Store.Msg) {
+        if (speakingMsg !== msg) return
+        if (!Speaker.speak(speakId(msg), msg.text)) clearSpeakingUi()
+    }
+
     // ================= answer actions =================
     private fun copyText(s: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -649,41 +842,169 @@ class MainActivity : Activity() {
         val history = current.messages.subList(0, idx).toList()
         errorRow?.let { messagesBox.removeView(it) }
         errorRow = null
+        Speaker.stop()
+        if (lastUser.photo != null) startSeeAnswer(lastUser, history)
+        else startChatAnswer(lastUser, history)
+    }
+
+    /** A typed/spoken question: the answer streams into a live row, word by word. */
+    private fun startChatAnswer(lastUser: Store.Msg, history: List<Store.Msg>) {
         val thinking = addThinkingRow()
         loading = true
         refreshComposer()
         val gen = ++generation
         val h = Api.Handle()
         handle = h
-        Api.chat(lastUser.text, history, h) { ans ->
+        streamText.setLength(0)
+        streamDirty = false
+        Api.chatStream(lastUser.text, history, h,
+            onText = { full ->
+                runOnUiThread {
+                    if (gen != generation || isFinishing) return@runOnUiThread
+                    if (liveTv == null) {
+                        removeThinking(thinking)
+                        beginLiveRow()
+                    }
+                    streamText.setLength(0)
+                    streamText.append(full)
+                    streamDirty = true
+                }
+            },
+            onDone = { finalText ->
+                runOnUiThread {
+                    if (gen != generation || isFinishing) return@runOnUiThread
+                    loading = false
+                    handle = null
+                    finishStream(finalText, thinking)
+                }
+            })
+    }
+
+    private fun beginLiveRow() {
+        val (row, col) = assistantShell()
+        val tv = Ui.text(this, "", 16f, Ui.TEXT)
+        col.addView(tv)
+        messagesBox.addView(row)
+        liveRow = row
+        liveTv = tv
+        liveCol = col
+        handler.removeCallbacks(streamTick)
+        handler.post(streamTick)
+        scrollDown()
+    }
+
+    private fun finishStream(finalText: String?, thinking: View) {
+        handler.removeCallbacks(streamTick)
+        removeThinking(thinking)   // no-op when the live row already replaced it
+        val text = finalText?.takeIf { it.isNotBlank() }
+            ?: streamText.toString().takeIf { it.isNotBlank() }
+        val row = liveRow
+        val tv = liveTv
+        val col = liveCol
+        liveRow = null
+        liveTv = null
+        liveCol = null
+        streamText.setLength(0)
+        streamDirty = false
+        if (text != null && row != null && tv != null && col != null) {
+            tv.text = text
+            tv.setOnLongClickListener { copyText(text); true }
+            val m = Store.Msg("assistant", text)
+            current.messages.add(m)
+            persist()
+            stripRegen()
+            primeAutoSpeak(m)
+            attachAnswerActions(col, m, withRegen = true)
+            lastAssistantRow = row
+            runAutoSpeak(m)
+        } else {
+            if (row != null) messagesBox.removeView(row)
+            addErrorRow()
+        }
+        refreshComposer()
+        scrollDown()
+    }
+
+    /** A photo question: /api/see is not streamed — thinking dots, then the whole answer. */
+    private fun startSeeAnswer(lastUser: Store.Msg, history: List<Store.Msg>) {
+        val path = lastUser.photo ?: return
+        val thinking = addThinkingRow()
+        loading = true
+        refreshComposer()
+        val gen = ++generation
+        val h = Api.Handle()
+        handle = h
+        thread {
+            val bytes = try { File(path).readBytes() } catch (e: Exception) { null }
             runOnUiThread {
                 if (gen != generation || isFinishing) return@runOnUiThread
-                loading = false
-                handle = null
-                removeThinking(thinking)
-                if (ans != null) {
-                    val m = Store.Msg("assistant", ans)
-                    current.messages.add(m)
-                    persist()
-                    stripRegen()
-                    addAssistantRow(m, withRegen = true)
-                } else {
+                if (bytes == null) {
+                    loading = false
+                    handle = null
+                    removeThinking(thinking)
                     addErrorRow()
+                    refreshComposer()
+                    return@runOnUiThread
                 }
-                refreshComposer()
-                scrollDown()
+                Api.see(bytes, lastUser.text, history, h) { ans ->
+                    runOnUiThread {
+                        if (gen != generation || isFinishing) return@runOnUiThread
+                        loading = false
+                        handle = null
+                        removeThinking(thinking)
+                        if (ans != null) {
+                            val m = Store.Msg("assistant", ans)
+                            current.messages.add(m)
+                            persist()
+                            stripRegen()
+                            primeAutoSpeak(m)
+                            addAssistantRow(m, withRegen = true)
+                            runAutoSpeak(m)
+                        } else {
+                            addErrorRow()
+                        }
+                        refreshComposer()
+                        scrollDown()
+                    }
+                }
             }
         }
     }
 
-    /** The Stop button: kill the request; the generation counter drops any late callback. */
+    /**
+     * The Stop button: kill the request; the generation counter drops
+     * any late callback. A half-streamed answer is kept as a finished
+     * answer — what already arrived is real.
+     */
     private fun stopInFlight() {
         if (!loading) return
         generation++
         handle?.cancel()
         handle = null
         loading = false
+        handler.removeCallbacks(streamTick)
         thinkingRow?.let { removeThinking(it) }
+        val row = liveRow
+        val tv = liveTv
+        val col = liveCol
+        liveRow = null
+        liveTv = null
+        liveCol = null
+        val partial = streamText.toString()
+        streamText.setLength(0)
+        streamDirty = false
+        if (row != null && tv != null && col != null && partial.isNotBlank()) {
+            tv.text = partial
+            tv.setOnLongClickListener { copyText(partial); true }
+            val m = Store.Msg("assistant", partial)
+            current.messages.add(m)
+            persist()
+            stripRegen()
+            attachAnswerActions(col, m, withRegen = true)
+            lastAssistantRow = row
+        } else if (row != null) {
+            messagesBox.removeView(row)
+        }
         refreshComposer()
     }
 
@@ -692,6 +1013,13 @@ class MainActivity : Activity() {
         generation++
         handle?.cancel()
         handle = null
+        Speaker.stop()
+        handler.removeCallbacks(streamTick)
+        liveRow = null
+        liveTv = null
+        liveCol = null
+        streamText.setLength(0)
+        streamDirty = false
         if (loading) {
             loading = false
             thinkingRow?.let { removeThinking(it) }
@@ -708,6 +1036,9 @@ class MainActivity : Activity() {
 
     private fun refreshComposer() {
         if (!::micBtn.isInitialized) return
+        if (::attachBtn.isInitialized) {
+            attachBtn.visibility = if (loading || recording) View.GONE else View.VISIBLE
+        }
         when {
             loading -> {
                 stopBtn.visibility = View.VISIBLE
@@ -730,6 +1061,102 @@ class MainActivity : Activity() {
                 stopBtn.visibility = View.GONE
             }
         }
+    }
+
+    // ================= photos =================
+    private fun onAttachTap() {
+        if (loading || recording) return
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("Take a photo", "Choose from gallery")) { _, which ->
+                if (which == 0) takePhoto() else pickFromGallery()
+            }
+            .show()
+    }
+
+    private fun takePhoto() {
+        val f = File(Photos.dir(this), "capture_" + System.currentTimeMillis() + ".jpg")
+        pendingCameraFile = f
+        val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            for (ri in packageManager.queryIntentActivities(intent, 0)) {
+                try {
+                    grantUriPermission(ri.activityInfo.packageName, uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (e: Exception) { /* that camera app will rely on the intent flags */ }
+            }
+            startActivityForResult(intent, REQ_CAMERA)
+        } catch (e: Exception) {
+            pendingCameraFile = null
+            Toast.makeText(this, "No camera app available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun pickFromGallery() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT)
+        intent.type = "image/*"
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Choose a photo"), REQ_GALLERY)
+        } catch (e: Exception) {
+            Toast.makeText(this, "No gallery app available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) {
+            if (requestCode == REQ_CAMERA) pendingCameraFile = null
+            return
+        }
+        when (requestCode) {
+            REQ_CAMERA -> {
+                val src = pendingCameraFile
+                pendingCameraFile = null
+                if (src != null) importAndSendPhoto { Photos.importFromFile(this, src) }
+            }
+            REQ_GALLERY -> {
+                val uri = data?.data ?: return
+                importAndSendPhoto { Photos.importFromUri(this, uri) }
+            }
+        }
+    }
+
+    /** Downscale + save off the UI thread, then send the photo as a user turn. */
+    private fun importAndSendPhoto(importer: () -> File?) {
+        val question = input.text.toString().trim()
+        input.text.clear()
+        refreshComposer()
+        thread {
+            val f = importer()
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (f == null) {
+                    Toast.makeText(this, "That photo could not be read", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                sendPhoto(f, question)
+            }
+        }
+    }
+
+    private fun sendPhoto(f: File, question: String) {
+        if (loading || recording) {
+            Toast.makeText(this, "Please wait for the current answer first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        val m = Store.Msg("user", question, f.absolutePath)
+        current.messages.add(m)
+        if (current.title.isBlank()) {
+            current.title = if (question.isNotBlank()) question.take(40) else "Photo"
+        }
+        persist()
+        addUserRow(m)
+        scrollDown()
+        startAnswer()
     }
 
     // ================= voice =================
@@ -773,6 +1200,12 @@ class MainActivity : Activity() {
         paintRecording(false)
     }
 
+    /**
+     * Voice turn, two steps: /api/listen transcribes the recording,
+     * the heard words become a normal user message, and /api/chat
+     * answers it WITH the conversation history — so spoken turns
+     * remember the chat exactly like typed ones.
+     */
     private fun stopAndSend() {
         if (!recording) return
         recording = false
@@ -788,34 +1221,24 @@ class MainActivity : Activity() {
         val gen = ++generation
         val h = Api.Handle()
         handle = h
-        Api.hear(bytes, h) { heard, answer ->
+        Api.listen(bytes, h) { heard ->
             runOnUiThread {
                 if (gen != generation || isFinishing) return@runOnUiThread
                 loading = false
                 handle = null
-                if (heard != null) {
-                    val m = Store.Msg("user", heard)
-                    current.messages.add(m)
-                    if (current.title.isBlank()) current.title = heard.take(40)
-                    // the words the user spoke belong BEFORE the thinking row they caused
-                    val row = buildUserRow(m)
-                    val idx = messagesBox.indexOfChild(thinking)
-                    if (idx >= 0) messagesBox.addView(row, idx) else messagesBox.addView(row)
-                }
                 removeThinking(thinking)
-                if (answer != null) {
-                    val m = Store.Msg("assistant", answer)
-                    current.messages.add(m)
-                    stripRegen()
-                    addAssistantRow(m, withRegen = true)
-                } else {
-                    // The worker answers politely even when it heard nothing
-                    // usable; reaching here means a real failure.
+                if (heard.isNullOrBlank()) {
                     addErrorRow()
+                    refreshComposer()
+                    return@runOnUiThread
                 }
-                if (heard != null || answer != null) persist()
-                refreshComposer()
+                val m = Store.Msg("user", heard)
+                current.messages.add(m)
+                if (current.title.isBlank()) current.title = heard.take(40)
+                persist()
+                addUserRow(m)
                 scrollDown()
+                startAnswer()
             }
         }
     }
@@ -839,6 +1262,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 41
+        private const val REQ_CAMERA = 42
+        private const val REQ_GALLERY = 43
         private const val ERROR_LINE = "Something went wrong. Try again."
         private val TYPING_FRAMES = arrayOf("●", "● ●", "● ● ●")
         private val EXAMPLES = listOf(

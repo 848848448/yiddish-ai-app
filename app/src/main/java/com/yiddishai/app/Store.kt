@@ -13,7 +13,11 @@ import org.json.JSONObject
  */
 object Store {
 
-    data class Msg(val role: String, val text: String)   // role: "user" | "assistant"
+    /**
+     * One turn. [photo] is the absolute path of the stored photo file
+     * for a photo question (user turns only); null for plain text.
+     */
+    data class Msg(val role: String, val text: String, val photo: String? = null)   // role: "user" | "assistant"
 
     class Conversation(
         val id: Long,
@@ -41,7 +45,8 @@ object Store {
                 val ma = o.optJSONArray("msgs") ?: JSONArray()
                 for (j in 0 until ma.length()) {
                     val m = ma.getJSONObject(j)
-                    msgs.add(Msg(m.optString("r", "user"), m.optString("t", "")))
+                    val p = m.optString("p", "")
+                    msgs.add(Msg(m.optString("r", "user"), m.optString("t", ""), if (p.isBlank()) null else p))
                 }
                 out.add(Conversation(
                     o.optLong("id", 0L),
@@ -65,7 +70,9 @@ object Store {
                 o.put("updated", c.updatedAt)
                 val ma = JSONArray()
                 for (m in c.messages) {
-                    ma.put(JSONObject().put("r", m.role).put("t", m.text))
+                    val mo = JSONObject().put("r", m.role).put("t", m.text)
+                    if (m.photo != null) mo.put("p", m.photo)
+                    ma.put(mo)
                 }
                 o.put("msgs", ma)
                 arr.put(o)
@@ -82,6 +89,16 @@ object Store {
 
     /** Bumped by [clearAll]; MainActivity compares it in onResume. */
     fun dataGen(ctx: Context): Int = prefs(ctx).getInt(KEY_GEN, 0)
+
+    // ---- settings (same prefs file, separate keys) ----
+    private const val KEY_SPEAK_AUTO = "speak_auto"
+
+    /** Settings toggle: read each new answer aloud as it lands. Default OFF. */
+    fun speakAuto(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SPEAK_AUTO, false)
+
+    fun setSpeakAuto(ctx: Context, v: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_SPEAK_AUTO, v).apply()
+    }
 
     fun clearAll(ctx: Context) {
         prefs(ctx).edit()
