@@ -39,5 +39,5 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           TAG="v$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "די יידישע מוח $TAG" --notes-file RELEASE_NOTES.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Yiddish AI $TAG" --notes-file RELEASE_NOTES.md
           gh release upload "$TAG" YIDDISH-AI.apk version.json --clobber
