@@ -16,25 +16,45 @@ object Store {
     /**
      * One turn. [photo] is the absolute path of the stored photo file
      * for a photo question (user turns only); null for plain text.
-     * [raw] is what the hearer actually wrote for a voice turn, before
-     * the server's learning fixer corrected it into [text] — kept so
-     * the owner can teach the fixer ("Fix what I said"); "" for
-     * typed/photo turns and for anything saved before 0.5.0.
-     * [doc] is the absolute path of the stored document file for a
-     * document question (files/docs/, user turns only) and [docName]
-     * its display name; both null/"" for everything else and for
-     * anything saved before 0.7.0.
+     * [photos] is the full path list when a turn carries several
+     * photos at once (0.8.0, gallery picks of up to 3); it includes
+     * [photo] as its first entry, and [photo] alone stays the field
+     * older stores and single-photo turns use — [photoPaths] is the
+     * one accessor that reads both. [raw] is what the hearer
+     * actually wrote for a voice turn, before the server's learning
+     * fixer corrected it into [text] — kept so the owner can teach
+     * the fixer ("Fix what I said"); "" for typed/photo turns and
+     * for anything saved before 0.5.0. [doc] is the absolute path
+     * of the stored document file for a document question
+     * (files/docs/, user turns only) and [docName] its display name;
+     * both null/"" for everything else and for anything saved
+     * before 0.7.0.
      */
     data class Msg(
         val role: String, val text: String, val photo: String? = null, val raw: String = "",
-        val doc: String? = null, val docName: String = ""
-    )   // role: "user" | "assistant"
+        val doc: String? = null, val docName: String = "",
+        val photos: List<String>? = null
+    ) {   // role: "user" | "assistant"
 
+        /** Every stored photo path of this turn: the multi list when present, else the single [photo]. */
+        fun photoPaths(): List<String> =
+            photos ?: photo?.let { listOf(it) } ?: emptyList()
+    }
+
+    /**
+     * One saved chat. [customTitle] marks a title the owner set
+     * himself (drawer → Rename): while it is set, the automatic
+     * title-from-first-message logic never touches [title] again.
+     * [pinned] sorts the chat above the rest in the drawer. Both
+     * read as false for anything saved before 0.8.0.
+     */
     class Conversation(
         val id: Long,
         var title: String,
         val messages: MutableList<Msg>,
-        var updatedAt: Long
+        var updatedAt: Long,
+        var customTitle: Boolean = false,
+        var pinned: Boolean = false
     )
 
     private const val PREFS = "yiddish_ai_store"
@@ -61,18 +81,28 @@ object Store {
                     // Keys: "r" is the role (taken since 0.3.0), so the
                     // hearer's raw words live under "w"; absent in old
                     // stores, where raw simply reads as "". Same for
-                    // the document path/name under "d"/"n" (0.7.0).
+                    // the document path/name under "d"/"n" (0.7.0) and
+                    // the multi-photo path list under "ps" (0.8.0) —
+                    // written only for turns with 2+ photos.
+                    val pa = m.optJSONArray("ps")
+                    val photos = if (pa != null && pa.length() > 0) {
+                        (0 until pa.length()).map { pa.optString(it) }.filter { it.isNotBlank() }
+                            .ifEmpty { null }
+                    } else null
                     msgs.add(Msg(
                         m.optString("r", "user"), m.optString("t", ""),
                         if (p.isBlank()) null else p, m.optString("w", ""),
-                        if (d.isBlank()) null else d, m.optString("n", "")
+                        if (d.isBlank()) null else d, m.optString("n", ""),
+                        photos
                     ))
                 }
                 out.add(Conversation(
                     o.optLong("id", 0L),
                     o.optString("title", ""),
                     msgs,
-                    o.optLong("updated", 0L)
+                    o.optLong("updated", 0L),
+                    o.optBoolean("ct", false),
+                    o.optBoolean("pin", false)
                 ))
             }
         } catch (e: Exception) { /* a corrupt store reads as empty, never a crash */ }
@@ -88,6 +118,8 @@ object Store {
                 o.put("id", c.id)
                 o.put("title", c.title)
                 o.put("updated", c.updatedAt)
+                if (c.customTitle) o.put("ct", true)
+                if (c.pinned) o.put("pin", true)
                 val ma = JSONArray()
                 for (m in c.messages) {
                     val mo = JSONObject().put("r", m.role).put("t", m.text)
@@ -95,6 +127,12 @@ object Store {
                     if (m.raw.isNotBlank()) mo.put("w", m.raw)
                     if (m.doc != null) mo.put("d", m.doc)
                     if (m.docName.isNotBlank()) mo.put("n", m.docName)
+                    val ps = m.photos
+                    if (ps != null && ps.size > 1) {
+                        val ja = JSONArray()
+                        for (path in ps) ja.put(path)
+                        mo.put("ps", ja)
+                    }
                     ma.put(mo)
                 }
                 o.put("msgs", ma)

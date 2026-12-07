@@ -24,6 +24,9 @@ object Photos {
 
     private const val MAX_SIDE = 1024
 
+    /** Filename counter: several imports can land in the same millisecond (multi-photo picks). */
+    private var nameCounter = 0
+
     fun dir(ctx: Context): File {
         val d = File(ctx.filesDir, "photos")
         if (!d.exists()) d.mkdirs()
@@ -93,7 +96,7 @@ object Photos {
                 if (r !== bmp) bmp.recycle()
                 r
             } else bmp
-            val f = File(dir(ctx), "photo_" + System.currentTimeMillis() + ".jpg")
+            val f = File(dir(ctx), "photo_" + System.currentTimeMillis() + "_" + (nameCounter++) + ".jpg")
             FileOutputStream(f).use { out.compress(Bitmap.CompressFormat.JPEG, 80, it) }
             out.recycle()
             if (f.exists() && f.length() > 0) f else null

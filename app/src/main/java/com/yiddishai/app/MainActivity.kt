@@ -58,7 +58,13 @@ import kotlin.concurrent.thread
  * message can be edited the same way (long-press → Edit), which
  * restarts the chat from that message. Asking for a reminder in
  * plain words ("דערמאָן מיך…") also sets a real reminder on the
- * phone, next to the chat answer. Assistant answers render
+ * phone, next to the chat answer. Saying "געדענק אַז…" in a chat
+ * saves a fact to the cross-chat memory on the server (the Memory
+ * screen in the drawer lists and deletes those facts). The drawer
+ * also manages the chats themselves: a search field filters them,
+ * and a long-press renames, pins, shares or deletes one. The
+ * gallery can send up to three photos in one turn — each is read,
+ * and one answer covers them all. Assistant answers render
  * through [RichText]: prose, bold, lists and fenced code panels
  * with their own Copy buttons, including while an answer is
  * streaming. Errors surface as one short clean line — never raw
@@ -82,6 +88,9 @@ class MainActivity : Activity() {
     private lateinit var drawerList: LinearLayout
     private lateinit var scrim: View
     private var emptyState: LinearLayout? = null
+
+    /** The drawer's search text; refreshDrawerList filters by it (title or any message). */
+    private var drawerQuery = ""
 
     private lateinit var convs: MutableList<Store.Conversation>
     private lateinit var current: Store.Conversation
@@ -375,6 +384,29 @@ class MainActivity : Activity() {
         ncWrap.addView(nc)
         drawer.addView(ncWrap)
 
+        // ---- search: filters the chat list as he types ----
+        val searchWrap = Ui.col(this)
+        searchWrap.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
+        val search = EditText(this)
+        search.hint = "Search chats"
+        search.textSize = 15f
+        search.setTextColor(Ui.TEXT)
+        search.setHintTextColor(Ui.MUTED)
+        search.background = Ui.rounded(this, Ui.PILL, 12)
+        search.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
+        search.inputType = InputType.TYPE_CLASS_TEXT
+        search.maxLines = 1
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                drawerQuery = s?.toString() ?: ""
+                refreshDrawerList()
+            }
+        })
+        searchWrap.addView(search)
+        drawer.addView(searchWrap)
+
         val dScroll = ScrollView(this)
         dScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         drawerList = Ui.col(this)
@@ -386,6 +418,19 @@ class MainActivity : Activity() {
         divWrap.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4))
         divWrap.addView(Ui.hairline(this))
         drawer.addView(divWrap)
+
+        val mm = Ui.row(this)
+        mm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
+        mm.addView(Ui.icon(this, R.drawable.ic_memory, Ui.TEXT, 21))
+        val mmt = Ui.text(this, "Memory", 15f, Ui.TEXT)
+        mmt.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        mm.addView(mmt)
+        mm.isClickable = true
+        mm.setOnClickListener {
+            closeDrawer()
+            startActivity(Intent(this, MemoryActivity::class.java))
+        }
+        drawer.addView(mm)
 
         val rm = Ui.row(this)
         rm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
@@ -450,18 +495,117 @@ class MainActivity : Activity() {
             drawerList.addView(t)
             return
         }
-        for (c in convs) {
+        // The search text filters by title or any message; pinned
+        // chats float above the rest (the sort is stable, so each
+        // group stays newest-first, the order [convs] already keeps).
+        val q = drawerQuery.trim()
+        val visible = convs.filter { c ->
+            q.isEmpty() || c.title.contains(q, ignoreCase = true) ||
+                c.messages.any { it.text.contains(q, ignoreCase = true) }
+        }.sortedByDescending { it.pinned }
+        if (visible.isEmpty()) {
+            val t = Ui.muted(this, "No chats match your search", 13.5f)
+            t.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), 0, 0)
+            drawerList.addView(t)
+            return
+        }
+        for (c in visible) {
+            val row = Ui.row(this)
+            row.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11))
+            if (c === current) row.background = Ui.rounded(this, Ui.PILL, 10)
+            row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 2))
+            if (c.pinned) {
+                val pin = Ui.icon(this, R.drawable.ic_pin, Ui.MUTED, 14)
+                pin.setPadding(0, 0, Ui.dp(this, 7), 0)
+                row.addView(pin)
+            }
             val t = Ui.text(this, c.title.ifBlank { "New chat" }, 15f, Ui.TEXT)
             t.maxLines = 1
             t.ellipsize = TextUtils.TruncateAt.END
-            t.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11))
-            if (c === current) t.background = Ui.rounded(this, Ui.PILL, 10)
-            t.layoutParams = Ui.matchWrap(0, Ui.dp(this, 2))
-            t.isClickable = true
-            t.setOnClickListener { openConversation(c) }
-            t.setOnLongClickListener { confirmDelete(c); true }
-            drawerList.addView(t)
+            row.addView(t, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
+            row.isClickable = true
+            row.setOnClickListener { openConversation(c) }
+            row.setOnLongClickListener { showConversationMenu(c); true }
+            drawerList.addView(row)
         }
+    }
+
+    /**
+     * Long-press on a drawer chat: Rename (a name he sets himself is
+     * never auto-derived again — see Store.Conversation.customTitle),
+     * Pin/Unpin (pinned chats sort above the rest), Share (the whole
+     * chat as plain text) and Delete (with its confirmation).
+     */
+    private fun showConversationMenu(c: Store.Conversation) {
+        val items = arrayOf(
+            "Rename",
+            if (c.pinned) "Unpin" else "Pin to top",
+            "Share",
+            "Delete"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(c.title.ifBlank { "New chat" })
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showRenameDialog(c)
+                    1 -> {
+                        c.pinned = !c.pinned
+                        Store.save(this, convs)
+                        refreshDrawerList()
+                    }
+                    2 -> shareText(conversationTranscript(c))
+                    else -> confirmDelete(c)
+                }
+            }
+            .show()
+    }
+
+    /** The rename dialog: the current title, ready to change. An empty save hands the title back to the automatic first-message rule. */
+    private fun showRenameDialog(c: Store.Conversation) {
+        val box = Ui.col(this)
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), 0)
+        val field = EditText(this)
+        field.setText(c.title)
+        field.textSize = 16f
+        field.setTextColor(Ui.TEXT)
+        field.setHintTextColor(Ui.MUTED)
+        field.hint = "Conversation name"
+        field.background = null
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        field.maxLines = 1
+        field.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 6))
+        box.addView(field, Ui.matchWrap())
+        AlertDialog.Builder(this)
+            .setTitle("Rename conversation")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val name = field.text.toString().trim()
+                c.title = name
+                c.customTitle = name.isNotBlank()
+                Store.save(this, convs)
+                refreshDrawerList()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+        field.setSelection(field.text.length)
+    }
+
+    /** The whole chat as plain text for the share sheet: "You:" / "Yiddish AI:" turns, code blocks kept as their text. */
+    private fun conversationTranscript(c: Store.Conversation): String {
+        val sb = StringBuilder()
+        for (m in c.messages) {
+            val who = if (m.role == "user") "You" else "Yiddish AI"
+            val body = when {
+                m.photo != null && m.text.isBlank() -> "[photo]"
+                m.photo != null -> "[photo] " + m.text
+                m.doc != null && m.text.isBlank() -> "[document: " + m.docName.ifBlank { "file" } + "]"
+                m.doc != null -> "[document: " + m.docName.ifBlank { "file" } + "] " + m.text
+                else -> m.text
+            }
+            if (body.isBlank()) continue
+            sb.append(who).append(": ").append(body).append("\n\n")
+        }
+        return sb.toString().trim()
     }
 
     // ================= conversations =================
@@ -600,36 +744,60 @@ class MainActivity : Activity() {
         return row
     }
 
-    /** A photo turn: the photo (rounded thumbnail, tap for full screen) with the typed question under it. */
+    /** One rounded photo thumbnail (tap for full screen), shared by the single- and multi-photo rows. */
+    private fun photoThumbView(path: String, bmp: android.graphics.Bitmap, sizeDp: Int): ImageView {
+        val iv = ImageView(this)
+        val size = Ui.dp(this, sizeDp)
+        iv.layoutParams = LinearLayout.LayoutParams(size, size)
+        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+        iv.setImageBitmap(bmp)
+        iv.clipToOutline = true
+        iv.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, Ui.dp(this@MainActivity, 16).toFloat())
+            }
+        }
+        iv.isClickable = true
+        iv.setOnClickListener { showFullPhoto(path) }
+        return iv
+    }
+
+    /**
+     * A photo turn: the photo (rounded thumbnail, tap for full
+     * screen) with the typed question under it. A multi-photo turn
+     * shows its photos as a row of smaller thumbnails instead —
+     * each still opens full screen on its own.
+     */
     private fun buildPhotoUserRow(msg: Store.Msg): View {
-        val path = msg.photo!!
+        val paths = msg.photoPaths()
         val row = Ui.row(this)
         row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
         val col = Ui.col(this)
         col.gravity = Gravity.END
-        val bmp = Photos.thumbnail(path, 540)
-        if (bmp != null) {
-            val iv = ImageView(this)
-            val size = Ui.dp(this, 180)
-            iv.layoutParams = LinearLayout.LayoutParams(size, size)
-            iv.scaleType = ImageView.ScaleType.CENTER_CROP
-            iv.setImageBitmap(bmp)
-            iv.clipToOutline = true
-            iv.outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, Ui.dp(this@MainActivity, 16).toFloat())
+        if (paths.size > 1) {
+            val strip = Ui.row(this)
+            var shown = 0
+            for (p in paths) {
+                val bmp = Photos.thumbnail(p, 360) ?: continue
+                val iv = photoThumbView(p, bmp, 84)
+                if (shown > 0) {
+                    val lp = iv.layoutParams as LinearLayout.LayoutParams
+                    lp.marginStart = Ui.dp(this, 6)
+                    iv.layoutParams = lp
                 }
+                strip.addView(iv)
+                shown++
             }
-            iv.isClickable = true
-            iv.setOnClickListener { showFullPhoto(path) }
-            col.addView(iv)
+            if (shown > 0) col.addView(strip)
+            else col.addView(photoPlaceholder())
         } else {
-            // The stored file is gone — a calm placeholder instead of a hole.
-            val ph = Ui.text(this, "Photo", 14f, Ui.MUTED)
-            ph.gravity = Gravity.CENTER
-            ph.background = Ui.rounded(this, Ui.PILL, 16)
-            ph.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 180), Ui.dp(this, 120))
-            col.addView(ph)
+            val path = paths.firstOrNull() ?: ""
+            val bmp = Photos.thumbnail(path, 540)
+            if (bmp != null) {
+                col.addView(photoThumbView(path, bmp, 180))
+            } else {
+                col.addView(photoPlaceholder())
+            }
         }
         if (msg.text.isNotBlank()) {
             val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
@@ -642,6 +810,15 @@ class MainActivity : Activity() {
         row.addView(Ui.filler(this))
         row.addView(col)
         return row
+    }
+
+    /** The calm stand-in when a stored photo file is gone. */
+    private fun photoPlaceholder(): TextView {
+        val ph = Ui.text(this, "Photo", 14f, Ui.MUTED)
+        ph.gravity = Gravity.CENTER
+        ph.background = Ui.rounded(this, Ui.PILL, 16)
+        ph.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 180), Ui.dp(this, 120))
+        return ph
     }
 
     /** A document turn: a file chip (icon + name + kind line) with the typed question under it — the photo row's layout. */
@@ -963,7 +1140,7 @@ class MainActivity : Activity() {
         val idx = conv.messages.indexOfFirst { it === msg }
         if (idx < 0) return
         while (conv.messages.size > idx) conv.messages.removeAt(conv.messages.size - 1)
-        if (conv.title == msg.text.take(40)) conv.title = ""
+        if (!conv.customTitle && conv.title == msg.text.take(40)) conv.title = ""
         if (conv === current) {
             persist()
             renderConversation()
@@ -1022,7 +1199,7 @@ class MainActivity : Activity() {
                 val idx = conv.messages.indexOfFirst { it === msg }
                 if (idx < 0) return@runOnUiThread
                 conv.messages[idx] = msg.copy(text = edited)
-                if (conv.title == msg.text.take(40)) conv.title = edited.take(40)
+                if (!conv.customTitle && conv.title == msg.text.take(40)) conv.title = edited.take(40)
                 if (conv === current) persist() else Store.save(this, convs)
                 if (conv !== current) return@runOnUiThread
                 renderConversation()
@@ -1077,6 +1254,7 @@ class MainActivity : Activity() {
         addUserRow(m)
         scrollDown()
         maybeCreateReminder(text)
+        maybeRemember(text)
         startAnswer()
     }
 
@@ -1108,6 +1286,29 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Memory from chat: on a FRESH send (the exact discipline of
+     * [maybeCreateReminder] — never on regenerate), a message that
+     * asks to remember something ("געדענק אַז…") also goes to
+     * /api/remember, in parallel with the answer. When the server
+     * pulls a clean fact out of it, the fact is saved to the
+     * cross-chat memory and confirmed with a toast; no fact found
+     * (or any failure) stays silent — the chat answer itself
+     * acknowledges the request in words.
+     */
+    private fun maybeRemember(text: String) {
+        if (!text.contains("געדענק") && !text.contains("remember", ignoreCase = true)) return
+        Api.remember(text) { fact ->
+            if (fact.isNullOrBlank()) return@remember
+            Api.memoryAdd(fact) { ok ->
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    if (ok) Toast.makeText(this, "I'll remember that", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun startAnswer() {
         val idx = current.messages.indexOfLast { it.role == "user" }
         if (idx < 0) return
@@ -1116,8 +1317,10 @@ class MainActivity : Activity() {
         errorRow?.let { messagesBox.removeView(it) }
         errorRow = null
         Speaker.stop()
+        val photoCount = lastUser.photoPaths().size
         when {
-            lastUser.photo != null -> startSeeAnswer(lastUser, history)
+            photoCount > 1 -> startPhotosAnswer(lastUser, history)
+            photoCount == 1 -> startSeeAnswer(lastUser, history)
             lastUser.doc != null -> startDocAnswer(lastUser, history)
             else -> startChatAnswer(lastUser, history)
         }
@@ -1272,15 +1475,15 @@ class MainActivity : Activity() {
                 val pages = Docs.pdfPageJpegs(file)
                 runOnUiThread {
                     if (gen != generation || isFinishing) return@runOnUiThread
-                    if (pages.isEmpty()) { failDocAnswer(thinking); return@runOnUiThread }
+                    if (pages.isEmpty()) { failTextAnswer(thinking); return@runOnUiThread }
                     Api.readPages(pages, h) { combined ->
                         runOnUiThread {
                             if (gen != generation || isFinishing) return@runOnUiThread
-                            if (combined.isNullOrBlank()) { failDocAnswer(thinking); return@runOnUiThread }
+                            if (combined.isNullOrBlank()) { failTextAnswer(thinking); return@runOnUiThread }
                             Api.doc(combined, lastUser.text, history, h) { ans ->
                                 runOnUiThread {
                                     if (gen != generation || isFinishing) return@runOnUiThread
-                                    finishDocAnswer(thinking, ans)
+                                    finishTextAnswer(thinking, ans)
                                 }
                             }
                         }
@@ -1292,11 +1495,11 @@ class MainActivity : Activity() {
                 val text = Docs.decodeText(file)
                 runOnUiThread {
                     if (gen != generation || isFinishing) return@runOnUiThread
-                    if (text == null) { failDocAnswer(thinking); return@runOnUiThread }
+                    if (text == null) { failTextAnswer(thinking); return@runOnUiThread }
                     Api.doc(text, lastUser.text, history, h) { ans ->
                         runOnUiThread {
                             if (gen != generation || isFinishing) return@runOnUiThread
-                            finishDocAnswer(thinking, ans)
+                            finishTextAnswer(thinking, ans)
                         }
                     }
                 }
@@ -1304,7 +1507,46 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun failDocAnswer(thinking: View) {
+    /**
+     * A multi-photo question: the PDF pipeline, reused whole. Each
+     * stored photo (already a downscaled JPEG on disk) is read by
+     * the vision model via /api/see — [Api.readPages] collects the
+     * readings — and the combined text goes to /api/doc with the
+     * question, so ONE answer covers all the photos together.
+     * Not streamed, like the other document-style flows.
+     */
+    private fun startPhotosAnswer(lastUser: Store.Msg, history: List<Store.Msg>) {
+        val paths = lastUser.photoPaths()
+        val thinking = addThinkingRow()
+        loading = true
+        refreshComposer()
+        val gen = ++generation
+        val h = Api.Handle()
+        handle = h
+        thread {
+            val jpegs = paths.mapNotNull { p ->
+                try { File(p).readBytes() } catch (e: Exception) { null }
+            }
+            runOnUiThread {
+                if (gen != generation || isFinishing) return@runOnUiThread
+                if (jpegs.isEmpty()) { failTextAnswer(thinking); return@runOnUiThread }
+                Api.readPages(jpegs, h) { combined ->
+                    runOnUiThread {
+                        if (gen != generation || isFinishing) return@runOnUiThread
+                        if (combined.isNullOrBlank()) { failTextAnswer(thinking); return@runOnUiThread }
+                        Api.doc(combined, lastUser.text, history, h) { ans ->
+                            runOnUiThread {
+                                if (gen != generation || isFinishing) return@runOnUiThread
+                                finishTextAnswer(thinking, ans)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun failTextAnswer(thinking: View) {
         loading = false
         handle = null
         removeThinking(thinking)
@@ -1312,7 +1554,7 @@ class MainActivity : Activity() {
         refreshComposer()
     }
 
-    private fun finishDocAnswer(thinking: View, ans: String?) {
+    private fun finishTextAnswer(thinking: View, ans: String?) {
         loading = false
         handle = null
         removeThinking(thinking)
@@ -1461,8 +1703,9 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_GET_CONTENT)
         intent.type = "image/*"
         intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)   // up to 3 photos in one turn
         try {
-            startActivityForResult(Intent.createChooser(intent, "Choose a photo"), REQ_GALLERY)
+            startActivityForResult(Intent.createChooser(intent, "Choose photos"), REQ_GALLERY)
         } catch (e: Exception) {
             Toast.makeText(this, "No gallery app available", Toast.LENGTH_SHORT).show()
         }
@@ -1494,8 +1737,17 @@ class MainActivity : Activity() {
                 if (src != null) importAndSendPhoto { Photos.importFromFile(this, src) }
             }
             REQ_GALLERY -> {
-                val uri = data?.data ?: return
-                importAndSendPhoto { Photos.importFromUri(this, uri) }
+                // One pick, or several (clipData) — capped at 3 per turn.
+                val uris = mutableListOf<Uri>()
+                val clip = data?.clipData
+                if (clip != null) {
+                    for (i in 0 until minOf(clip.itemCount, MAX_PHOTOS)) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data?.data?.let { uris.add(it) }
+                }
+                if (uris.isNotEmpty()) importAndSendPhotos(uris)
             }
             REQ_DOC -> {
                 val uri = data?.data ?: return
@@ -1533,6 +1785,49 @@ class MainActivity : Activity() {
         current.messages.add(m)
         if (current.title.isBlank()) {
             current.title = if (question.isNotBlank()) question.take(40) else "Photo"
+        }
+        persist()
+        addUserRow(m)
+        scrollDown()
+        startAnswer()
+    }
+
+    /**
+     * Gallery picks (one or several): import each off the UI
+     * thread (a pick that fails to import is simply left out),
+     * then send what survived — one file through the classic
+     * single-photo path, several as one multi-photo turn.
+     */
+    private fun importAndSendPhotos(uris: List<Uri>) {
+        val question = input.text.toString().trim()
+        input.text.clear()
+        refreshComposer()
+        thread {
+            val files = uris.mapNotNull { Photos.importFromUri(this, it) }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (files.isEmpty()) {
+                    Toast.makeText(this, "That photo could not be read", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                if (files.size == 1) sendPhoto(files[0], question) else sendPhotos(files, question)
+            }
+        }
+    }
+
+    /** Several photos as ONE user turn: all paths ride on the message; one answer covers them all. */
+    private fun sendPhotos(files: List<File>, question: String) {
+        if (loading || recording) {
+            Toast.makeText(this, "Please wait for the current answer first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        val paths = files.map { it.absolutePath }
+        val m = Store.Msg("user", question, photo = paths.first(), photos = paths)
+        current.messages.add(m)
+        if (current.title.isBlank()) {
+            current.title = if (question.isNotBlank()) question.take(40) else "Photos"
         }
         persist()
         addUserRow(m)
@@ -1686,6 +1981,7 @@ class MainActivity : Activity() {
                 addUserRow(m)
                 scrollDown()
                 maybeCreateReminder(heard)
+                maybeRemember(heard)
                 startAnswer()
             }
         }
@@ -1713,6 +2009,7 @@ class MainActivity : Activity() {
         private const val REQ_CAMERA = 42
         private const val REQ_GALLERY = 43
         private const val REQ_DOC = 44
+        private const val MAX_PHOTOS = 3
         private const val ERROR_LINE = "Something went wrong. Try again."
         private const val DAILY_LIMIT_LINE =
             "The free daily limit is used up — the brain rests until 7:00 PM, then it works again on its own."

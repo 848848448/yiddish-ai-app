@@ -36,6 +36,12 @@ import kotlin.concurrent.thread
  *  - POST /api/remind {message} -> {reminder: {text, at} | null} —
  *    the server's own reading of a reminder request; "at" is
  *    "YYYY-MM-DDTHH:MM" in America/New_York local time.
+ *  - GET  /api/memory -> {facts: [{id, fact}]}; POST /api/memory
+ *    {fact} -> {ok, id}; POST /api/memory/delete {id} -> {ok} — the
+ *    owner's cross-chat memory: facts the server keeps about him
+ *    and brings into every conversation.
+ *  - POST /api/remember {message} -> {fact: string|null} — extracts
+ *    one clean fact from a "געדענק אַז…" sentence, for [memoryAdd].
  *
  * The backend runs on a free daily neuron budget. When it runs out,
  * requests fail with a body naming the daily allocation (error 4006
@@ -312,10 +318,12 @@ object Api {
     }
 
     /**
-     * Read a PDF's rendered pages one by one, in order, and hand
-     * back the combined "seen" text (pages joined by a blank line;
-     * a page that reads as nothing contributes nothing). Null when
-     * any page request itself fails.
+     * Read a list of JPEGs one by one, in order, and hand back the
+     * combined "seen" text (items joined by a blank line; an item
+     * that reads as nothing contributes nothing). Null when any
+     * item's request itself fails. Written for a PDF's rendered
+     * pages; the multi-photo flow reuses it as-is for the picked
+     * photos' stored JPEGs — the server cannot tell the difference.
      */
     fun readPages(jpegs: List<ByteArray>, handle: Handle, cb: (String?) -> Unit) {
         thread {
@@ -395,6 +403,123 @@ object Api {
                 }
             } catch (e: Exception) { hit = null }
             cb(hit)
+        }
+    }
+
+    /** One fact from the owner's cross-chat memory. [id] is the server's own id, kept in whatever shape it arrived (number or string) so a delete can hand it straight back. */
+    class MemoryFact(val id: Any, val text: String)
+
+    /**
+     * The memory list: GET /api/memory -> {facts: [{id, fact}]},
+     * handed back in the server's order (newest first). cb(null) on
+     * any failure. Fire-and-forget: no Handle, like [fix].
+     */
+    fun memoryList(cb: (List<MemoryFact>?) -> Unit) {
+        thread {
+            var out: List<MemoryFact>? = null
+            try {
+                val c = URL(BASE + "/api/memory").openConnection() as HttpURLConnection
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                if (c.responseCode in 200..299) {
+                    val arr = JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("facts")
+                    val list = mutableListOf<MemoryFact>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val fact = o.optString("fact", "")
+                            if (fact.isBlank()) continue
+                            val id: Any = if (o.isNull("id")) "" else (o.opt("id") ?: "")
+                            list.add(MemoryFact(id, fact))
+                        }
+                    }
+                    out = list
+                }
+            } catch (e: Exception) { out = null }
+            cb(out)
+        }
+    }
+
+    /**
+     * Save one fact: POST /api/memory {fact} -> {ok, id}. cb(true)
+     * only on a 2xx whose body does not explicitly say ok:false.
+     * Fire-and-forget: no Handle, like [fix].
+     */
+    fun memoryAdd(fact: String, cb: (Boolean) -> Unit) {
+        thread {
+            var ok = false
+            try {
+                val c = URL(BASE + "/api/memory").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("fact", fact).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val text = c.inputStream.bufferedReader().readText()
+                    ok = try {
+                        val j = JSONObject(text)
+                        if (j.has("ok")) j.optBoolean("ok", false) else true
+                    } catch (e: Exception) { true }
+                }
+            } catch (e: Exception) { ok = false }
+            cb(ok)
+        }
+    }
+
+    /**
+     * Forget one fact: POST /api/memory/delete {id} -> {ok}. The id
+     * goes back in the same shape it arrived in (see [MemoryFact]).
+     * cb(true) on the same terms as [memoryAdd]. Fire-and-forget.
+     */
+    fun memoryDelete(id: Any, cb: (Boolean) -> Unit) {
+        thread {
+            var ok = false
+            try {
+                val c = URL(BASE + "/api/memory/delete").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("id", id).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val text = c.inputStream.bufferedReader().readText()
+                    ok = try {
+                        val j = JSONObject(text)
+                        if (j.has("ok")) j.optBoolean("ok", false) else true
+                    } catch (e: Exception) { true }
+                }
+            } catch (e: Exception) { ok = false }
+            cb(ok)
+        }
+    }
+
+    /**
+     * Read a "remember this" sentence: POST /api/remember {message}
+     * -> {fact: string|null} — the one clean fact the server pulled
+     * out of the sentence, or null when there was nothing to keep
+     * (or on any failure; the caller stays silent either way).
+     * Fire-and-forget: no Handle, like [remind].
+     */
+    fun remember(message: String, cb: (String?) -> Unit) {
+        thread {
+            var fact: String? = null
+            try {
+                val c = URL(BASE + "/api/remember").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("message", message).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val j = JSONObject(c.inputStream.bufferedReader().readText())
+                    if (!j.isNull("fact")) fact = j.optString("fact", "").ifBlank { null }
+                }
+            } catch (e: Exception) { fact = null }
+            cb(fact)
         }
     }
 }
