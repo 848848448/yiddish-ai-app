@@ -2,15 +2,25 @@ package com.yiddishai.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -18,27 +28,48 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /**
- * Yiddish AI — one chat screen, RTL Yiddish. Type a question or tap
- * the big mic button and speak: the worker hears it (Whisper), thinks
- * (the big free model) and answers in Yiddish. The conversation lives
- * in memory for the session. Errors surface as one short clean Yiddish
- * line — never raw error text.
+ * Yiddish AI — one chat screen, English UI, LTR, in the style of
+ * today's AI apps. Type a question or tap the mic and speak: the
+ * worker hears it (Whisper), thinks (the big free model) and answers
+ * in Yiddish. Conversations are saved automatically (see [Store]) and
+ * reopen from the side drawer; typed questions carry the conversation
+ * history so the AI remembers what was said. Errors surface as one
+ * short clean line — never raw error text.
  */
 class MainActivity : Activity() {
 
     private lateinit var scroll: ScrollView
-    private lateinit var messages: LinearLayout
+    private lateinit var messagesBox: LinearLayout
     private lateinit var input: EditText
     private lateinit var micBtn: FrameLayout
     private lateinit var micIcon: ImageView
+    private lateinit var sendBtn: FrameLayout
+    private lateinit var stopBtn: FrameLayout
     private lateinit var recRow: LinearLayout
     private lateinit var recDot: View
     private lateinit var recTime: TextView
+    private lateinit var drawer: LinearLayout
+    private lateinit var drawerList: LinearLayout
+    private lateinit var scrim: View
     private var emptyState: LinearLayout? = null
+
+    private lateinit var convs: MutableList<Store.Conversation>
+    private lateinit var current: Store.Conversation
+    private var storeGen = 0
+
+    private var loading = false
+    private var generation = 0
+    private var handle: Api.Handle? = null
+    private var thinkingRow: View? = null
+    private var errorRow: View? = null
+    private var lastAssistantRow: View? = null
+    private var regenBtn: View? = null
+    private var drawerOpen = false
 
     private lateinit var recorder: Recorder
     private var recording = false
@@ -56,7 +87,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---- typing indicator: three dots that grow, inside the thinking bubble ----
+    // ---- typing indicator: three dots that grow, inside the thinking row ----
     private var typingTv: TextView? = null
     private var typingFrame = 0
     private val typingTick = object : Runnable {
@@ -72,12 +103,35 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Ui.init(this)
         recorder = Recorder(this)
+        convs = Store.load(this)
+        storeGen = Store.dataGen(this)
+        val savedId = Store.currentId(this)
+        current = convs.firstOrNull { it.id == savedId }
+            ?: convs.firstOrNull()
+            ?: freshConversation()
         buildUi()
+        renderConversation()
+        refreshDrawerList()
         Update.check(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Settings may have cleared all conversations behind our back.
+        if (Store.dataGen(this) != storeGen) {
+            storeGen = Store.dataGen(this)
+            cancelInFlight()
+            convs = Store.load(this)
+            current = convs.firstOrNull() ?: freshConversation()
+            renderConversation()
+            refreshDrawerList()
+            refreshComposer()
+        }
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(typingTick)
+        handle?.cancel()
         if (recording) {
             recording = false
             handler.removeCallbacks(tick)
@@ -86,60 +140,52 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onBackPressed() {
+        if (drawerOpen) closeDrawer() else super.onBackPressed()
+    }
+
+    private fun freshConversation(): Store.Conversation =
+        Store.Conversation(System.currentTimeMillis(), "", mutableListOf(), System.currentTimeMillis())
+
     // ================= layout =================
     private fun buildUi() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             window.statusBarColor = Ui.BAR
             window.navigationBarColor = Ui.BG
         }
-        val root = Ui.col(this)
-        root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        val root = FrameLayout(this)
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
 
-        // ---- top bar: brand badge + name, tasteful update icon ----
+        val main = Ui.col(this)
+        main.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        root.addView(main)
+
+        // ---- top bar: menu, name, new chat — flat, like today's AI apps ----
         val header = Ui.row(this)
-        header.setBackgroundColor(Ui.BAR)
-        header.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+        header.setPadding(Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6))
         header.layoutParams = Ui.matchWrap()
-        header.addView(Ui.brandBadge(this, 42))
-        val titleBox = Ui.col(this)
-        titleBox.setPadding(Ui.dp(this, 10), 0, 0, 0)
-        titleBox.addView(Ui.text(this, getString(R.string.app_name), 18.5f, Ui.TEXT, true))
-        titleBox.addView(Ui.muted(this, "רעד יידיש — איך פֿאַרשטיי אַלץ", 12f))
-        header.addView(titleBox, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
-        val upd = FrameLayout(this)
-        val updDisc = View(this)
-        updDisc.background = Ui.circle(Ui.FIELD)
-        updDisc.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40), Gravity.CENTER)
-        upd.addView(updDisc)
-        val updIcon = Ui.icon(this, R.drawable.ic_update, Ui.MUTED, 22)
-        updIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 22), Ui.dp(this, 22), Gravity.CENTER)
-        upd.addView(updIcon)
-        upd.setOnClickListener { UpdateActivity.open(this) }
-        header.addView(upd, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
-        root.addView(header)
-        val divider = View(this)
-        divider.setBackgroundColor(Ui.STROKE)
-        divider.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
-        root.addView(divider)
+        header.addView(Ui.iconBtn(this, R.drawable.ic_menu, Ui.TEXT, 24, 48) { openDrawer() })
+        val title = Ui.text(this, getString(R.string.app_name), 17f, Ui.TEXT, true)
+        header.addView(title, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, mL = Ui.dp(this, 2), weight = 1f))
+        header.addView(Ui.iconBtn(this, R.drawable.ic_new_chat, Ui.TEXT, 23, 48) { newChat() })
+        main.addView(header)
 
         // ---- messages ----
         scroll = ScrollView(this)
         scroll.setBackgroundColor(Ui.BG)
         scroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        messages = Ui.col(this)
-        messages.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        messages.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 10))
-        scroll.addView(messages)
-        root.addView(scroll)
-        buildEmptyState()
+        messagesBox = Ui.col(this)
+        messagesBox.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 12))
+        scroll.addView(messagesBox)
+        main.addView(scroll)
 
         // ---- composer zone ----
         val zone = Ui.col(this)
         zone.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 12))
         zone.layoutParams = Ui.matchWrap()
-        root.addView(zone)
+        main.addView(zone)
 
         // recording row (hidden until the mic is live): pulsing dot + timer + label
         recRow = Ui.row(this)
@@ -151,193 +197,544 @@ class MainActivity : Activity() {
         recTime = Ui.text(this, "0:00", 15f, Ui.TEXT, true)
         recTime.setPadding(Ui.dp(this, 8), 0, 0, 0)
         recRow.addView(recTime)
-        val recWord = Ui.text(this, "רעדט…", 15f, Ui.TEXT, true)
+        val recWord = Ui.text(this, "Listening…", 15f, Ui.TEXT, true)
         recWord.setPadding(Ui.dp(this, 10), 0, 0, 0)
         recRow.addView(recWord)
         recRow.addView(Ui.filler(this))
-        recRow.addView(Ui.muted(this, "טיפּ דעם מיקראָפאָן צו ענדיקן", 12.5f))
+        recRow.addView(Ui.muted(this, "Tap the mic again to send", 12.5f))
         recRow.visibility = View.GONE
         zone.addView(recRow)
 
-        // the composer row: floating pill + the big mic beside it
-        val bar = Ui.row(this)
-        bar.gravity = Gravity.BOTTOM
-        bar.layoutParams = Ui.matchWrap()
-        zone.addView(bar)
-
+        // the composer: ONE floating pill — field, mic, send, stop
         val pill = Ui.row(this)
         pill.gravity = Gravity.BOTTOM
-        pill.background = Ui.rounded(this, Ui.FIELD, 26, Ui.STROKE)
-        Ui.elev(this, pill, 3)
-        pill.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4))
-        bar.addView(pill, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
+        pill.background = Ui.rounded(this, Ui.PILL, 26)
+        pill.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6))
+        pill.layoutParams = Ui.matchWrap()
+        zone.addView(pill)
 
         input = EditText(this)
-        input.hint = "שרייב אַ פֿראַגע…"
-        input.textSize = 16.5f
+        input.hint = "Ask anything…"
+        input.textSize = 16f
         input.setTextColor(Ui.TEXT)
         input.setHintTextColor(Ui.MUTED)
         input.background = null
-        input.setPadding(Ui.dp(this, 12), Ui.dp(this, 9), Ui.dp(this, 4), Ui.dp(this, 9))
+        input.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 4), Ui.dp(this, 9))
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         input.maxLines = 4
         input.imeOptions = EditorInfo.IME_ACTION_SEND
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) { sendText(); true } else false
         }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { refreshComposer() }
+        })
         pill.addView(input, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
 
-        val sendBtn = FrameLayout(this)
-        sendBtn.background = Ui.circle(Ui.ACCENT)
-        Ui.elev(this, sendBtn, 2)
-        val sendIcon = Ui.icon(this, R.drawable.ic_send, Ui.ON_ACCENT, 20)
-        sendIcon.scaleX = -1f   // the paper plane points left in RTL
+        micBtn = FrameLayout(this)
+        micIcon = Ui.icon(this, R.drawable.ic_mic, Ui.TEXT, 24)
+        micIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24), Gravity.CENTER)
+        micBtn.addView(micIcon)
+        micBtn.setOnClickListener { onMicTap() }
+        pill.addView(micBtn, LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
+
+        sendBtn = FrameLayout(this)
+        sendBtn.background = Ui.circle(Ui.SEND_BG)
+        val sendIcon = Ui.icon(this, R.drawable.ic_arrow_up, Ui.SEND_FG, 20)
         sendIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 20), Ui.dp(this, 20), Gravity.CENTER)
         sendBtn.addView(sendIcon)
         sendBtn.setOnClickListener { sendText() }
-        val sendLp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40))
-        sendLp.setMargins(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2))
-        pill.addView(sendBtn, sendLp)
+        sendBtn.visibility = View.GONE
+        pill.addView(sendBtn, LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
 
-        // the heart of the app: one big mic button
-        micBtn = FrameLayout(this)
-        micBtn.background = Ui.circle(Ui.ACCENT)
-        Ui.elev(this, micBtn, 4)
-        micIcon = Ui.icon(this, R.drawable.ic_mic, Ui.ON_ACCENT, 28)
-        micIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 28), Ui.dp(this, 28), Gravity.CENTER)
-        micBtn.addView(micIcon)
-        micBtn.setOnClickListener { onMicTap() }
-        val micLp = LinearLayout.LayoutParams(Ui.dp(this, 60), Ui.dp(this, 60))
-        micLp.setMargins(Ui.dp(this, 10), 0, 0, 0)
-        bar.addView(micBtn, micLp)
+        stopBtn = FrameLayout(this)
+        stopBtn.background = Ui.circle(Ui.SEND_BG)
+        val stopIcon = Ui.icon(this, R.drawable.ic_stop, Ui.SEND_FG, 17)
+        stopIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 17), Ui.dp(this, 17), Gravity.CENTER)
+        stopBtn.addView(stopIcon)
+        stopBtn.setOnClickListener { stopInFlight() }
+        stopBtn.visibility = View.GONE
+        pill.addView(stopBtn, LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
+
+        buildDrawer(root)
     }
 
-    /** The welcome screen: brand mark, headline, and tappable example questions. */
+    // ================= drawer =================
+    private fun buildDrawer(root: FrameLayout) {
+        scrim = View(this)
+        scrim.setBackgroundColor(Color.argb(110, 0, 0, 0))
+        scrim.alpha = 0f
+        scrim.visibility = View.GONE
+        scrim.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        scrim.setOnClickListener { closeDrawer() }
+        root.addView(scrim)
+
+        drawer = Ui.col(this)
+        drawer.setBackgroundColor(Ui.DRAWER_BG)
+        val dw = minOf(Ui.dp(this, 300), (resources.displayMetrics.widthPixels * 0.85).toInt())
+        drawer.layoutParams = FrameLayout.LayoutParams(dw, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START)
+        drawer.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 10))
+
+        val dh = Ui.row(this)
+        dh.setPadding(Ui.dp(this, 16), Ui.dp(this, 2), Ui.dp(this, 16), Ui.dp(this, 12))
+        dh.addView(Ui.brandBadge(this, 32))
+        val dt = Ui.text(this, getString(R.string.app_name), 16.5f, Ui.TEXT, true)
+        dt.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        dh.addView(dt)
+        drawer.addView(dh)
+
+        val ncWrap = Ui.col(this)
+        ncWrap.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
+        val nc = Ui.row(this)
+        nc.background = Ui.rounded(this, Ui.PILL, 12)
+        nc.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11))
+        nc.addView(Ui.icon(this, R.drawable.ic_new_chat, Ui.TEXT, 20))
+        val nct = Ui.text(this, "New chat", 15f, Ui.TEXT, true)
+        nct.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        nc.addView(nct)
+        nc.isClickable = true
+        nc.setOnClickListener { newChat() }
+        ncWrap.addView(nc)
+        drawer.addView(ncWrap)
+
+        val dScroll = ScrollView(this)
+        dScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        drawerList = Ui.col(this)
+        drawerList.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6))
+        dScroll.addView(drawerList)
+        drawer.addView(dScroll)
+
+        val divWrap = Ui.col(this)
+        divWrap.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4))
+        divWrap.addView(Ui.hairline(this))
+        drawer.addView(divWrap)
+
+        val st = Ui.row(this)
+        st.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
+        st.addView(Ui.icon(this, R.drawable.ic_settings, Ui.TEXT, 21))
+        val stt = Ui.text(this, "Settings", 15f, Ui.TEXT)
+        stt.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        st.addView(stt)
+        st.isClickable = true
+        st.setOnClickListener {
+            closeDrawer()
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        drawer.addView(st)
+
+        drawer.visibility = View.INVISIBLE
+        root.addView(drawer)
+        drawer.post { if (!drawerOpen) drawer.translationX = -drawer.width.toFloat() }
+    }
+
+    private fun openDrawer() {
+        if (drawerOpen) return
+        drawerOpen = true
+        refreshDrawerList()
+        scrim.visibility = View.VISIBLE
+        drawer.visibility = View.VISIBLE
+        scrim.animate().alpha(1f).setDuration(200).start()
+        drawer.animate().translationX(0f).setDuration(240).start()
+    }
+
+    private fun closeDrawer() {
+        if (!drawerOpen) return
+        drawerOpen = false
+        scrim.animate().alpha(0f).setDuration(180).start()
+        drawer.animate().translationX(-drawer.width.toFloat()).setDuration(220)
+            .withEndAction {
+                if (!drawerOpen) {
+                    drawer.visibility = View.INVISIBLE
+                    scrim.visibility = View.GONE
+                }
+            }.start()
+    }
+
+    private fun refreshDrawerList() {
+        if (!::drawerList.isInitialized) return
+        drawerList.removeAllViews()
+        if (convs.isEmpty()) {
+            val t = Ui.muted(this, "No conversations yet", 13.5f)
+            t.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), 0, 0)
+            drawerList.addView(t)
+            return
+        }
+        for (c in convs) {
+            val t = Ui.text(this, c.title.ifBlank { "New chat" }, 15f, Ui.TEXT)
+            t.maxLines = 1
+            t.ellipsize = TextUtils.TruncateAt.END
+            t.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11))
+            if (c === current) t.background = Ui.rounded(this, Ui.PILL, 10)
+            t.layoutParams = Ui.matchWrap(0, Ui.dp(this, 2))
+            t.isClickable = true
+            t.setOnClickListener { openConversation(c) }
+            t.setOnLongClickListener { confirmDelete(c); true }
+            drawerList.addView(t)
+        }
+    }
+
+    // ================= conversations =================
+    private fun persist() {
+        current.updatedAt = System.currentTimeMillis()
+        if (!convs.contains(current)) convs.add(current)
+        convs.sortByDescending { it.updatedAt }
+        Store.save(this, convs)
+        Store.setCurrentId(this, current.id)
+        refreshDrawerList()
+    }
+
+    private fun renderConversation() {
+        messagesBox.removeAllViews()
+        emptyState = null
+        thinkingRow = null
+        errorRow = null
+        lastAssistantRow = null
+        regenBtn = null
+        typingTv = null
+        handler.removeCallbacks(typingTick)
+        if (current.messages.isEmpty()) {
+            buildEmptyState()
+            return
+        }
+        val lastAssistantIdx = current.messages.indexOfLast { it.role == "assistant" }
+        current.messages.forEachIndexed { i, m ->
+            if (m.role == "user") addUserRow(m)
+            else addAssistantRow(m, withRegen = i == lastAssistantIdx)
+        }
+        scrollDown()
+    }
+
+    private fun newChat() {
+        cancelInFlight()
+        discardRecording()
+        current = freshConversation()
+        Store.setCurrentId(this, -1L)
+        renderConversation()
+        refreshDrawerList()
+        refreshComposer()
+        closeDrawer()
+    }
+
+    private fun openConversation(c: Store.Conversation) {
+        if (c === current) { closeDrawer(); return }
+        cancelInFlight()
+        discardRecording()
+        current = c
+        Store.setCurrentId(this, c.id)
+        renderConversation()
+        refreshDrawerList()
+        refreshComposer()
+        closeDrawer()
+    }
+
+    private fun confirmDelete(c: Store.Conversation) {
+        AlertDialog.Builder(this)
+            .setTitle(c.title.ifBlank { "New chat" })
+            .setMessage("Delete this conversation?")
+            .setPositiveButton("Delete") { _, _ -> deleteConversation(c) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteConversation(c: Store.Conversation) {
+        convs.remove(c)
+        Store.save(this, convs)
+        if (c === current) {
+            cancelInFlight()
+            val next = convs.firstOrNull()
+            if (next != null) {
+                current = next
+                Store.setCurrentId(this, next.id)
+            } else {
+                current = freshConversation()
+                Store.setCurrentId(this, -1L)
+            }
+            renderConversation()
+            refreshComposer()
+        }
+        refreshDrawerList()
+        Toast.makeText(this, "Conversation deleted", Toast.LENGTH_SHORT).show()
+    }
+
+    // ================= empty state =================
     private fun buildEmptyState() {
         val box = Ui.col(this)
         box.gravity = Gravity.CENTER_HORIZONTAL
-        box.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        box.setPadding(Ui.dp(this, 8), Ui.dp(this, 30), Ui.dp(this, 8), 0)
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 36), Ui.dp(this, 16), 0)
         box.layoutParams = Ui.matchWrap()
-        box.addView(Ui.brandBadge(this, 88))
-        box.addView(Ui.spacer(this, 18))
-        val head = Ui.text(this, "וואָס קען איך דיר העלפֿן?", 23f, Ui.TEXT, true)
+        box.addView(Ui.brandBadge(this, 72))
+        box.addView(Ui.spacer(this, 20))
+        val head = Ui.text(this, "What can I help with?", 22f, Ui.TEXT, true)
         head.gravity = Gravity.CENTER
         box.addView(head)
-        val sub = Ui.muted(this, "פרעג מיך עפּעס אויף יידיש — אָדער רעד אַרײַן מיטן מיקראָפאָן", 14f)
+        val sub = Ui.muted(this, "Type a question, or tap the mic and speak. I answer in Yiddish.", 14f)
         sub.gravity = Gravity.CENTER
-        sub.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), 0)
+        sub.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), 0)
         box.addView(sub)
-        box.addView(Ui.spacer(this, 24))
+        box.addView(Ui.spacer(this, 26))
         for (q in EXAMPLES) {
-            val chip = Ui.chip(this, q) { ask(q) }
+            val chip = Ui.chip(this, q) { sendUser(q) }
             box.addView(chip, Ui.lp(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, mB = Ui.dp(this, 10)))
         }
-        messages.addView(box)
+        messagesBox.addView(box)
         emptyState = box
     }
 
     private fun hideEmptyState() {
         val box = emptyState ?: return
         emptyState = null
-        messages.removeView(box)
+        messagesBox.removeView(box)
     }
 
-    // ================= bubbles =================
-    private fun buildBubbleRow(text: String, mine: Boolean): Pair<LinearLayout, TextView> {
+    // ================= message rows =================
+    private fun buildUserRow(msg: Store.Msg): LinearLayout {
         val row = Ui.row(this)
         row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
-        val tv = Ui.text(this, text, 16.5f, if (mine) Ui.USER_TEXT else Ui.TEXT)
-        tv.background = Ui.bubbleShape(this, if (mine) Ui.USER_BUBBLE else Ui.SURFACE, mine)
-        Ui.elev(this, tv, 1)
-        tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 14), Ui.dp(this, 11))
-        tv.maxWidth = (resources.displayMetrics.widthPixels * 0.84).toInt()
-        tv.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        // In RTL the first child hugs the right edge: the user's bubble goes
-        // first (right), the assistant's after a filler (left) — WhatsApp mirrored.
-        if (mine) {
-            row.addView(tv)
-            row.addView(Ui.filler(this))
-        } else {
-            row.addView(Ui.filler(this))
-            row.addView(tv)
+        val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+        tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+        tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+        tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
+        tv.setOnLongClickListener { copyText(msg.text); true }
+        row.addView(Ui.filler(this))
+        row.addView(tv)
+        return row
+    }
+
+    private fun addUserRow(msg: Store.Msg) {
+        hideEmptyState()
+        messagesBox.addView(buildUserRow(msg))
+    }
+
+    /** The assistant's shell: small brand mark + a content column. Answers are plain text, ChatGPT-style. */
+    private fun assistantShell(): Pair<LinearLayout, LinearLayout> {
+        val row = Ui.row(this)
+        row.gravity = Gravity.TOP
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 9))
+        row.addView(Ui.brandBadge(this, 26))
+        val col = Ui.col(this)
+        col.setPadding(Ui.dp(this, 10), Ui.dp(this, 1), 0, 0)
+        row.addView(col, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
+        return Pair(row, col)
+    }
+
+    private fun addAssistantRow(msg: Store.Msg, withRegen: Boolean) {
+        hideEmptyState()
+        val (row, col) = assistantShell()
+        val tv = Ui.text(this, msg.text, 16f, Ui.TEXT)
+        tv.setOnLongClickListener { copyText(msg.text); true }
+        col.addView(tv)
+        val actions = Ui.row(this)
+        actions.addView(Ui.actionBtn(this, R.drawable.ic_copy, "Copy") { copyText(msg.text) })
+        actions.addView(Ui.actionBtn(this, R.drawable.ic_share, "Share") { shareText(msg.text) })
+        if (withRegen) {
+            val rb = Ui.actionBtn(this, R.drawable.ic_refresh, "Regenerate") { regenerate() }
+            actions.addView(rb)
+            regenBtn = rb
         }
-        return Pair(row, tv)
+        col.addView(actions)
+        messagesBox.addView(row)
+        lastAssistantRow = row
     }
 
-    private fun addBubble(text: String, mine: Boolean): TextView {
+    private fun addThinkingRow(): LinearLayout {
         hideEmptyState()
-        val (row, tv) = buildBubbleRow(text, mine)
-        messages.addView(row)
-        scrollDown()
-        return tv
-    }
-
-    /** The user's spoken words belong BEFORE the thinking bubble they caused. */
-    private fun insertUserBubbleBefore(anchor: TextView, text: String) {
-        hideEmptyState()
-        val anchorRow = anchor.parent as? View ?: return
-        val idx = messages.indexOfChild(anchorRow)
-        val (row, _) = buildBubbleRow(text, true)
-        if (idx >= 0) messages.addView(row, idx) else messages.addView(row)
-        scrollDown()
-    }
-
-    private fun addThinking(): TextView {
-        val tv = addBubble(TYPING_FRAMES[0], false)
-        tv.textSize = 17f
-        tv.setTextColor(Ui.MUTED)
+        val (row, col) = assistantShell()
+        val tv = Ui.text(this, TYPING_FRAMES[0], 16f, Ui.MUTED)
+        col.addView(tv)
+        messagesBox.addView(row)
         typingTv = tv
         typingFrame = 0
         handler.removeCallbacks(typingTick)
         handler.postDelayed(typingTick, 420)
-        return tv
+        thinkingRow = row
+        scrollDown()
+        return row
     }
 
-    private fun stopTyping(tv: TextView) {
-        if (typingTv == tv) {
+    private fun removeThinking(row: View) {
+        if (typingTv != null) {
             typingTv = null
             handler.removeCallbacks(typingTick)
         }
-        tv.textSize = 16.5f
+        messagesBox.removeView(row)
+        if (thinkingRow === row) thinkingRow = null
     }
 
-    private fun resolveBubble(tv: TextView, answer: String) {
-        stopTyping(tv)
-        tv.text = answer
-        tv.setTextColor(Ui.TEXT)
+    private fun addErrorRow() {
+        hideEmptyState()
+        val (row, col) = assistantShell()
+        col.addView(Ui.text(this, ERROR_LINE, 16f, Ui.ERROR_TEXT))
+        val retry = Ui.text(this, "Try again", 14.5f, Ui.ACCENT, true)
+        retry.setPadding(0, Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 4))
+        retry.isClickable = true
+        retry.setOnClickListener { retryAfterError() }
+        col.addView(retry)
+        messagesBox.addView(row)
+        errorRow = row
+    }
+
+    /** A plain assistant-style note that is NOT saved (e.g. the mic-permission explanation). */
+    private fun addNoticeRow(text: String) {
+        hideEmptyState()
+        val (row, col) = assistantShell()
+        col.addView(Ui.text(this, text, 16f, Ui.TEXT))
+        messagesBox.addView(row)
         scrollDown()
     }
 
-    private fun failBubble(tv: TextView) {
-        stopTyping(tv)
-        tv.text = ERROR_LINE
-        tv.setTextColor(Ui.ERROR_TEXT)
-        scrollDown()
+    private fun stripRegen() {
+        val rb = regenBtn ?: return
+        regenBtn = null
+        (rb.parent as? ViewGroup)?.removeView(rb)
     }
 
     private fun scrollDown() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    // ================= answer actions =================
+    private fun copyText(s: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Yiddish AI", s))
+        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareText(s: String) {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_TEXT, s)
+        startActivity(Intent.createChooser(i, "Share"))
+    }
+
+    /** Resend the last user message, replacing its answer. */
+    private fun regenerate() {
+        if (loading) return
+        if (current.messages.lastOrNull()?.role != "assistant") return
+        current.messages.removeAt(current.messages.size - 1)
+        persist()
+        lastAssistantRow?.let { messagesBox.removeView(it) }
+        lastAssistantRow = null
+        regenBtn = null
+        startAnswer()
+    }
+
+    private fun retryAfterError() {
+        if (loading) return
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        startAnswer()
+    }
+
     // ================= flows =================
-    private fun ask(msg: String) {
-        if (recording) return
-        addBubble(msg, true)
-        val thinking = addThinking()
-        Api.chat(msg) { ans ->
-            runOnUiThread { if (ans != null) resolveBubble(thinking, ans) else failBubble(thinking) }
+    private fun sendUser(text: String) {
+        if (loading || recording) return
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        val m = Store.Msg("user", text)
+        current.messages.add(m)
+        if (current.title.isBlank()) current.title = text.take(40)
+        persist()
+        addUserRow(m)
+        scrollDown()
+        startAnswer()
+    }
+
+    private fun startAnswer() {
+        val idx = current.messages.indexOfLast { it.role == "user" }
+        if (idx < 0) return
+        val lastUser = current.messages[idx]
+        val history = current.messages.subList(0, idx).toList()
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        val thinking = addThinkingRow()
+        loading = true
+        refreshComposer()
+        val gen = ++generation
+        val h = Api.Handle()
+        handle = h
+        Api.chat(lastUser.text, history, h) { ans ->
+            runOnUiThread {
+                if (gen != generation || isFinishing) return@runOnUiThread
+                loading = false
+                handle = null
+                removeThinking(thinking)
+                if (ans != null) {
+                    val m = Store.Msg("assistant", ans)
+                    current.messages.add(m)
+                    persist()
+                    stripRegen()
+                    addAssistantRow(m, withRegen = true)
+                } else {
+                    addErrorRow()
+                }
+                refreshComposer()
+                scrollDown()
+            }
+        }
+    }
+
+    /** The Stop button: kill the request; the generation counter drops any late callback. */
+    private fun stopInFlight() {
+        if (!loading) return
+        generation++
+        handle?.cancel()
+        handle = null
+        loading = false
+        thinkingRow?.let { removeThinking(it) }
+        refreshComposer()
+    }
+
+    /** Switching chats / starting fresh: silently drop whatever is in flight. */
+    private fun cancelInFlight() {
+        generation++
+        handle?.cancel()
+        handle = null
+        if (loading) {
+            loading = false
+            thinkingRow?.let { removeThinking(it) }
         }
     }
 
     private fun sendText() {
+        if (loading) return
         val msg = input.text.toString().trim()
         if (msg.isEmpty()) return
         input.text.clear()
-        ask(msg)
+        sendUser(msg)
     }
 
+    private fun refreshComposer() {
+        if (!::micBtn.isInitialized) return
+        when {
+            loading -> {
+                stopBtn.visibility = View.VISIBLE
+                sendBtn.visibility = View.GONE
+                micBtn.visibility = View.GONE
+            }
+            recording -> {
+                micBtn.visibility = View.VISIBLE
+                sendBtn.visibility = View.GONE
+                stopBtn.visibility = View.GONE
+            }
+            input.text.toString().isNotBlank() -> {
+                sendBtn.visibility = View.VISIBLE
+                micBtn.visibility = View.GONE
+                stopBtn.visibility = View.GONE
+            }
+            else -> {
+                micBtn.visibility = View.VISIBLE
+                sendBtn.visibility = View.GONE
+                stopBtn.visibility = View.GONE
+            }
+        }
+    }
+
+    // ================= voice =================
     private fun onMicTap() {
+        if (loading) return
         if (recording) { stopAndSend(); return }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startRecording()
@@ -352,7 +749,7 @@ class MainActivity : Activity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startRecording()
             } else {
-                addBubble("איך דארף רשות פארן מיקראפאן, כדי צו הערן דיך. גיי צו סעטינגס און דערלויב דעם מיקראפאן פאר דער עפ.", false)
+                addNoticeRow("I need microphone permission to hear you. Open Settings and allow the microphone for this app.")
             }
         }
     }
@@ -360,13 +757,20 @@ class MainActivity : Activity() {
     private fun startRecording() {
         recorder.onMaxReached = { runOnUiThread { if (recording) stopAndSend() } }
         if (!recorder.start()) {
-            val tv = addThinking()
-            failBubble(tv)
+            addErrorRow()
             return
         }
         recording = true
         paintRecording(true)
         handler.post(tick)
+    }
+
+    private fun discardRecording() {
+        if (!recording) return
+        recording = false
+        handler.removeCallbacks(tick)
+        recorder.discard()
+        paintRecording(false)
     }
 
     private fun stopAndSend() {
@@ -375,49 +779,72 @@ class MainActivity : Activity() {
         handler.removeCallbacks(tick)
         paintRecording(false)
         val f = recorder.stop()
-        if (f == null) {
-            val tv = addThinking()
-            failBubble(tv)
-            return
-        }
-        val thinking = addThinking()
+        if (f == null) { addErrorRow(); return }
         val bytes = try { f.readBytes() } catch (e: Exception) { null }
-        if (bytes == null) { failBubble(thinking); return }
-        Api.hear(bytes) { heard, answer ->
+        if (bytes == null) { addErrorRow(); return }
+        val thinking = addThinkingRow()
+        loading = true
+        refreshComposer()
+        val gen = ++generation
+        val h = Api.Handle()
+        handle = h
+        Api.hear(bytes, h) { heard, answer ->
             runOnUiThread {
-                when {
-                    heard != null -> {
-                        insertUserBubbleBefore(thinking, heard)
-                        if (answer != null) resolveBubble(thinking, answer) else failBubble(thinking)
-                    }
-                    // The worker answers politely in Yiddish even when it
-                    // heard nothing usable — show that, not the error line.
-                    answer != null -> resolveBubble(thinking, answer)
-                    else -> failBubble(thinking)
+                if (gen != generation || isFinishing) return@runOnUiThread
+                loading = false
+                handle = null
+                if (heard != null) {
+                    val m = Store.Msg("user", heard)
+                    current.messages.add(m)
+                    if (current.title.isBlank()) current.title = heard.take(40)
+                    // the words the user spoke belong BEFORE the thinking row they caused
+                    val row = buildUserRow(m)
+                    val idx = messagesBox.indexOfChild(thinking)
+                    if (idx >= 0) messagesBox.addView(row, idx) else messagesBox.addView(row)
                 }
+                removeThinking(thinking)
+                if (answer != null) {
+                    val m = Store.Msg("assistant", answer)
+                    current.messages.add(m)
+                    stripRegen()
+                    addAssistantRow(m, withRegen = true)
+                } else {
+                    // The worker answers politely even when it heard nothing
+                    // usable; reaching here means a real failure.
+                    addErrorRow()
+                }
+                if (heard != null || answer != null) persist()
+                refreshComposer()
+                scrollDown()
             }
         }
     }
 
     private fun paintRecording(on: Boolean) {
         recRow.visibility = if (on) View.VISIBLE else View.GONE
-        micBtn.background = Ui.circle(if (on) Ui.RECORD_RED else Ui.ACCENT)
-        micIcon.setImageResource(if (on) R.drawable.ic_stop else R.drawable.ic_mic)
         if (on) {
+            micBtn.background = Ui.circle(Ui.RECORD_RED)
+            micIcon.setImageResource(R.drawable.ic_stop)
+            micIcon.setColorFilter(Color.WHITE)
             recTime.text = "0:00"
             pulseOn = true
             recDot.alpha = 1f
+        } else {
+            micBtn.background = null
+            micIcon.setImageResource(R.drawable.ic_mic)
+            micIcon.setColorFilter(Ui.TEXT)
         }
+        refreshComposer()
     }
 
     companion object {
         private const val REQ_MIC = 41
-        private const val ERROR_LINE = "עס האט נישט געארבעט. פרווו נאך א מאל."
+        private const val ERROR_LINE = "Something went wrong. Try again."
         private val TYPING_FRAMES = arrayOf("●", "● ●", "● ● ●")
         private val EXAMPLES = listOf(
-            "שרייב אַ בריוו צו מײַן באַלעבאָס",
-            "וואָס איז די וועטער מאָרגן?",
-            "איבערזעץ דאָס אויף ענגליש"
+            "Write a letter to my boss asking to be paid",
+            "What's the weather tomorrow?",
+            "Translate this to English"
         )
     }
 }

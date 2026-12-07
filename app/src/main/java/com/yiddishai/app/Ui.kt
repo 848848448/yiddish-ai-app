@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -13,16 +15,18 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 
 /**
- * The Yiddish AI design system v2 — one place for the whole look, the
+ * The Yiddish AI design system v3 — one place for the whole look, the
  * dispatch-app pattern: pure framework views + GradientDrawable shapes,
- * no extra dependencies. The look targets a top-tier 2026 AI chat app:
- * a soft warm-neutral backdrop, surface-white assistant bubbles with a
- * soft shadow, deep-green user bubbles with white text, a floating
- * composer pill, and a gradient brand mark. The palette follows the
- * system night mode; call [init] before building any UI.
- * All screens are RTL; helpers here are direction-agnostic.
+ * no extra dependencies. The look models today's ChatGPT mobile app:
+ * a clean white background (near-black in dark mode), flat and light,
+ * no heavy shadows, generous whitespace, assistant answers as plain
+ * text with a small brand mark, the user's words in a light gray
+ * rounded bubble on the right, and one floating composer pill.
+ * The interface is English, LTR. The palette follows the system night
+ * mode; call [init] before building any UI.
  */
 object Ui {
     // ---- palette (resolved after init) ----
@@ -34,24 +38,27 @@ object Ui {
         dark = mode == Configuration.UI_MODE_NIGHT_YES
     }
 
-    val ACCENT = Color.rgb(0, 168, 132)        // #00A884 — primary / mic / send
-    val ACCENT_DARK = Color.rgb(0, 128, 102)
-    val BRAND_DEEP = Color.rgb(7, 94, 84)      // #075E54 — user bubble, gradient anchor
+    val ACCENT = Color.rgb(0, 168, 132)        // #00A884 — brand green (check mark, links)
+    val BRAND_DEEP = Color.rgb(7, 94, 84)      // #075E54 — gradient anchor
     val BRAND_GRAD_TOP = Color.rgb(0, 191, 165)   // #00BFA5
     val BRAND_GRAD_BOT = Color.rgb(0, 105, 92)    // #00695C
     val RECORD_RED = Color.rgb(229, 72, 77)
     val ON_ACCENT = Color.WHITE
 
-    val BG: Int get() = if (dark) Color.rgb(10, 15, 19) else Color.rgb(246, 244, 240)          // soft warm gray / near-black
-    val BAR: Int get() = if (dark) Color.rgb(19, 26, 31) else Color.WHITE                      // top bar
-    val SURFACE: Int get() = if (dark) Color.rgb(29, 38, 44) else Color.WHITE                  // assistant bubble / cards / chips
-    val USER_BUBBLE: Int get() = if (dark) Color.rgb(0, 92, 75) else BRAND_DEEP                // deep green, white text
-    val USER_TEXT: Int = Color.WHITE
-    val FIELD: Int get() = if (dark) Color.rgb(29, 38, 44) else Color.WHITE                    // composer pill
-    val TEXT: Int get() = if (dark) Color.rgb(235, 238, 240) else Color.rgb(23, 28, 32)
-    val MUTED: Int get() = if (dark) Color.rgb(140, 152, 160) else Color.rgb(105, 116, 122)
-    val STROKE: Int get() = if (dark) Color.rgb(45, 57, 65) else Color.rgb(224, 219, 211)
-    val ERROR_TEXT: Int get() = if (dark) Color.rgb(255, 138, 142) else Color.rgb(176, 42, 47)
+    val BG: Int get() = if (dark) Color.rgb(13, 13, 13) else Color.WHITE                       // #0D0D0D / white
+    val BAR: Int get() = BG                                                                      // top bar = background, flat
+    val SURFACE: Int get() = if (dark) Color.rgb(27, 27, 27) else Color.WHITE                    // cards
+    val DRAWER_BG: Int get() = if (dark) Color.rgb(23, 23, 23) else Color.rgb(249, 249, 249)     // side drawer
+    val PILL: Int get() = if (dark) Color.rgb(47, 47, 47) else Color.rgb(244, 244, 244)          // composer pill / selected row
+    val USER_BUBBLE: Int get() = PILL                                                            // light gray bubble
+    val FIELD: Int get() = PILL                                                                  // legacy alias
+    val TEXT: Int get() = if (dark) Color.rgb(236, 236, 236) else Color.rgb(13, 13, 13)
+    val USER_TEXT: Int get() = TEXT
+    val MUTED: Int get() = if (dark) Color.rgb(155, 155, 160) else Color.rgb(107, 107, 112)
+    val STROKE: Int get() = if (dark) Color.rgb(44, 44, 44) else Color.rgb(231, 231, 231)
+    val SEND_BG: Int get() = if (dark) Color.WHITE else Color.rgb(13, 13, 13)                    // ChatGPT send disc
+    val SEND_FG: Int get() = if (dark) Color.rgb(13, 13, 13) else Color.WHITE
+    val ERROR_TEXT: Int get() = if (dark) Color.rgb(255, 130, 135) else Color.rgb(190, 40, 45)
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -84,28 +91,21 @@ object Ui {
         return g
     }
 
-    /** Chat bubble: 18dp corners, with the small 5dp tail corner on the speaker's side at the bottom. */
+    /** The user's bubble: soft 20dp corners all round, flat. */
     fun bubbleShape(ctx: Context, fill: Int, mine: Boolean): GradientDrawable {
         val g = GradientDrawable()
         g.shape = GradientDrawable.RECTANGLE
         g.setColor(fill)
-        val big = dp(ctx, 18).toFloat()
-        val small = dp(ctx, 5).toFloat()
-        // cornerRadii order: TL, TR, BR, BL (x,y pairs). In this RTL app the
-        // user's bubble hugs the right edge, the assistant's the left edge.
-        g.cornerRadii = if (mine)
-            floatArrayOf(big, big, big, big, small, small, big, big)   // small = bottom-right
-        else
-            floatArrayOf(big, big, big, big, big, big, small, small)   // small = bottom-left
+        g.cornerRadius = dp(ctx, 20).toFloat()
         return g
     }
 
     // ---- brand ----
     /**
      * The app mark: a rounded square with the brand gradient and the
-     * white speech-bubble glyph (the launcher foreground), used in the
-     * top bar, the empty state and the updates screen so all three match
-     * the launcher icon.
+     * white speech-bubble glyph (the launcher foreground), used next to
+     * assistant answers, in the empty state and on the system screens,
+     * so everything matches the launcher icon.
      */
     fun brandBadge(ctx: Context, sizeDp: Int): FrameLayout {
         val f = FrameLayout(ctx)
@@ -118,18 +118,17 @@ object Ui {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         f.addView(iv)
         f.layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
-        elev(ctx, f, 2)
         return f
     }
 
     // ---- text ----
-    fun text(ctx: Context, s: String, sizeSp: Float = 15f, color: Int = TEXT, bold: Boolean = false): TextView {
+    fun text(ctx: Context, s: String, sizeSp: Float = 16f, color: Int = TEXT, bold: Boolean = false): TextView {
         val t = TextView(ctx)
         t.text = s
         t.textSize = sizeSp
         t.setTextColor(color)
         if (bold) t.setTypeface(null, Typeface.BOLD)
-        t.setLineSpacing(0f, 1.2f)
+        t.setLineSpacing(0f, 1.35f)
         return t
     }
     fun muted(ctx: Context, s: String, sizeSp: Float = 13f): TextView = text(ctx, s, sizeSp, MUTED)
@@ -164,46 +163,51 @@ object Ui {
         v.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         return v
     }
+    /** A 1px hairline divider in the stroke colour. */
+    fun hairline(ctx: Context): View {
+        val v = View(ctx)
+        v.setBackgroundColor(STROKE)
+        v.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+        return v
+    }
 
     /** A calm rounded card with consistent padding; add children to it. */
     fun card(ctx: Context): LinearLayout {
         val c = col(ctx)
-        c.background = rounded(ctx, SURFACE, 14, STROKE)
-        c.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
+        c.background = rounded(ctx, SURFACE, 16, STROKE)
+        c.setPadding(dp(ctx, 16), dp(ctx, 14), dp(ctx, 16), dp(ctx, 14))
         c.layoutParams = matchWrap(0, dp(ctx, 10))
         return c
     }
 
     // ---- controls ----
-    fun button(ctx: Context, label: String, bg: Int = ACCENT, onClick: () -> Unit): Button {
+    fun button(ctx: Context, label: String, bg: Int = SEND_BG, fg: Int = SEND_FG, onClick: () -> Unit): Button {
         val b = Button(ctx)
         b.text = label
         b.textSize = 15f
         b.setTypeface(null, Typeface.BOLD)
-        b.setTextColor(Color.WHITE)
+        b.setTextColor(fg)
         b.isAllCaps = false
-        b.background = rounded(ctx, bg, 12)
-        b.minHeight = dp(ctx, 52)
-        b.setPadding(dp(ctx, 16), 0, dp(ctx, 16), 0)
+        b.background = rounded(ctx, bg, 24)
+        b.minHeight = dp(ctx, 50)
+        b.setPadding(dp(ctx, 18), 0, dp(ctx, 18), 0)
         b.layoutParams = matchWrap(dp(ctx, 5), dp(ctx, 5))
         b.setOnClickListener { onClick() }
         return b
     }
     fun ghostButton(ctx: Context, label: String, onClick: () -> Unit): Button {
-        val b = button(ctx, label, SURFACE) { onClick() }
-        b.background = rounded(ctx, SURFACE, 12, STROKE)
-        b.setTextColor(TEXT)
+        val b = button(ctx, label, SURFACE, TEXT) { onClick() }
+        b.background = rounded(ctx, SURFACE, 24, STROKE)
         return b
     }
 
-    /** A tappable example-question pill for the empty state. */
+    /** A tappable suggestion pill for the empty state. */
     fun chip(ctx: Context, label: String, onClick: () -> Unit): TextView {
-        val t = text(ctx, label, 15f, TEXT)
-        t.background = rounded(ctx, SURFACE, 22, STROKE)
-        t.setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12))
+        val t = text(ctx, label, 14.5f, TEXT)
+        t.background = rounded(ctx, SURFACE, 20, STROKE)
+        t.setPadding(dp(ctx, 16), dp(ctx, 11), dp(ctx, 16), dp(ctx, 11))
         t.gravity = Gravity.CENTER
-        t.maxWidth = (ctx.resources.displayMetrics.widthPixels * 0.86).toInt()
-        elev(ctx, t, 1)
+        t.maxWidth = (ctx.resources.displayMetrics.widthPixels * 0.88).toInt()
         t.setOnClickListener { onClick() }
         return t
     }
@@ -215,5 +219,32 @@ object Ui {
         iv.setColorFilter(color)
         iv.layoutParams = ViewGroup.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
         return iv
+    }
+
+    private fun rippleBg(ctx: Context, borderless: Boolean): Drawable? {
+        val tv = TypedValue()
+        val attr = if (borderless) android.R.attr.selectableItemBackgroundBorderless
+                   else android.R.attr.selectableItemBackground
+        return if (ctx.theme.resolveAttribute(attr, tv, true)) ContextCompat.getDrawable(ctx, tv.resourceId) else null
+    }
+
+    /** A round icon button with the platform ripple and a full touch target. */
+    fun iconBtn(ctx: Context, res: Int, color: Int, iconDp: Int = 24, btnDp: Int = 48, onClick: () -> Unit): FrameLayout {
+        val f = FrameLayout(ctx)
+        f.background = rippleBg(ctx, true)
+        val iv = icon(ctx, res, color, iconDp)
+        iv.layoutParams = FrameLayout.LayoutParams(dp(ctx, iconDp), dp(ctx, iconDp), Gravity.CENTER)
+        f.addView(iv)
+        f.isClickable = true
+        f.setOnClickListener { onClick() }
+        f.layoutParams = ViewGroup.LayoutParams(dp(ctx, btnDp), dp(ctx, btnDp))
+        return f
+    }
+
+    /** A small quiet icon button for the per-answer actions (copy / share / regenerate). */
+    fun actionBtn(ctx: Context, res: Int, desc: String, onClick: () -> Unit): FrameLayout {
+        val f = iconBtn(ctx, res, MUTED, 19, 40) { onClick() }
+        f.contentDescription = desc
+        return f
     }
 }
