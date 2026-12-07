@@ -11,12 +11,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Outline
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -36,24 +38,32 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
  * Yiddish AI — one chat screen, English UI, LTR, in the style of
- * today's AI apps. Type a question, speak it, or attach a photo:
- * the worker hears (Whisper), sees (the vision model), thinks (the
- * big free model) and answers in Yiddish — streamed in word by word,
- * and speakable aloud with the phone's own voice. Conversations are
- * saved automatically (see [Store]) and reopen from the side drawer;
- * every turn — typed, spoken or photo — carries the conversation
- * history, so the AI remembers what was said. A voice message that
- * was heard wrong can be taught better: long-press it and choose
- * "Fix what I said" (the server's learning fixer remembers the
- * correction). Assistant answers render through [RichText]:
- * prose, bold, lists and fenced code panels with their own Copy
- * buttons, including while an answer is streaming. Errors surface
- * as one short clean line — never raw error text.
+ * today's AI apps. Type a question, speak it, or attach a photo or
+ * a document: the worker hears (Whisper), sees (the vision model),
+ * reads documents (text directly, PDF pages through the vision
+ * model), thinks (the big free model) and answers in Yiddish —
+ * streamed in word by word, and speakable aloud with the phone's
+ * own voice. Conversations are saved automatically (see [Store])
+ * and reopen from the side drawer; every turn — typed, spoken,
+ * photo or document — carries the conversation history, so the AI
+ * remembers what was said. A voice message that was heard wrong
+ * can be taught better: long-press it and choose "Fix what I said"
+ * (the server's learning fixer remembers the correction). A typed
+ * message can be edited the same way (long-press → Edit), which
+ * restarts the chat from that message. Asking for a reminder in
+ * plain words ("דערמאָן מיך…") also sets a real reminder on the
+ * phone, next to the chat answer. Assistant answers render
+ * through [RichText]: prose, bold, lists and fenced code panels
+ * with their own Copy buttons, including while an answer is
+ * streaming. Errors surface as one short clean line — never raw
+ * error text; when the backend's free daily budget is used up,
+ * that line says so plainly instead.
  */
 class MainActivity : Activity() {
 
@@ -84,6 +94,7 @@ class MainActivity : Activity() {
     private var errorRow: View? = null
     private var lastAssistantRow: View? = null
     private var regenBtn: View? = null
+    private var continueBtn: View? = null
     private var drawerOpen = false
 
     // ---- streaming state: the live answer row being filled word by word ----
@@ -470,6 +481,7 @@ class MainActivity : Activity() {
         errorRow = null
         lastAssistantRow = null
         regenBtn = null
+        continueBtn = null
         typingTv = null
         handler.removeCallbacks(typingTick)
         liveRow = null
@@ -553,7 +565,7 @@ class MainActivity : Activity() {
         val head = Ui.text(this, "What can I help with?", 22f, Ui.TEXT, true)
         head.gravity = Gravity.CENTER
         box.addView(head)
-        val sub = Ui.muted(this, "Type a question, tap the mic and speak, or attach a photo. I answer in Yiddish.", 14f)
+        val sub = Ui.muted(this, "Type a question, tap the mic and speak, or attach a photo or a document. I answer in Yiddish.", 14f)
         sub.gravity = Gravity.CENTER
         sub.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), 0)
         box.addView(sub)
@@ -575,6 +587,7 @@ class MainActivity : Activity() {
     // ================= message rows =================
     private fun buildUserRow(msg: Store.Msg): View {
         if (msg.photo != null) return buildPhotoUserRow(msg)
+        if (msg.doc != null) return buildDocUserRow(msg)
         val row = Ui.row(this)
         row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
         val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
@@ -631,6 +644,48 @@ class MainActivity : Activity() {
         return row
     }
 
+    /** A document turn: a file chip (icon + name + kind line) with the typed question under it — the photo row's layout. */
+    private fun buildDocUserRow(msg: Store.Msg): View {
+        val row = Ui.row(this)
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
+        val col = Ui.col(this)
+        col.gravity = Gravity.END
+        val chip = Ui.row(this)
+        chip.background = Ui.rounded(this, Ui.PILL, 16)
+        chip.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+        chip.addView(Ui.icon(this, R.drawable.ic_doc, Ui.ACCENT, 30))
+        val texts = Ui.col(this)
+        texts.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        val nameTv = Ui.text(this, msg.docName.ifBlank { "Document" }, 15f, Ui.TEXT, true)
+        nameTv.maxLines = 1
+        nameTv.ellipsize = TextUtils.TruncateAt.END
+        nameTv.maxWidth = Ui.dp(this, 210)
+        texts.addView(nameTv)
+        texts.addView(Ui.muted(this, docSubtitle(msg), 12.5f))
+        chip.addView(texts)
+        col.addView(chip)
+        if (msg.text.isNotBlank()) {
+            val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+            tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+            tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+            tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
+            tv.setOnLongClickListener { onUserLongPress(msg); true }
+            col.addView(tv, Ui.matchWrap(Ui.dp(this, 6), 0))
+        }
+        row.addView(Ui.filler(this))
+        row.addView(col)
+        return row
+    }
+
+    /** The chip's second line: "PDF · N pages" for a PDF (the count reads from the stored file), "Text document" otherwise. */
+    private fun docSubtitle(msg: Store.Msg): String {
+        if (Docs.isPdf(msg.docName)) {
+            val n = msg.doc?.let { Docs.pageCount(File(it)) } ?: 0
+            return if (n > 0) "PDF · $n page" + (if (n == 1) "" else "s") else "PDF"
+        }
+        return "Text document"
+    }
+
     private fun showFullPhoto(path: String) {
         val bmp = Photos.fullBitmap(path) ?: return
         val dlg = Dialog(this)
@@ -685,7 +740,7 @@ class MainActivity : Activity() {
         view.setOnLongClickListener { copyText(raw); true }
     }
 
-    /** Copy · Share · Speak (· Regenerate on the latest answer) under an answer. */
+    /** Copy · Share · Speak (· Regenerate · Continue on the latest answer) under an answer. */
     private fun attachAnswerActions(col: LinearLayout, msg: Store.Msg, withRegen: Boolean) {
         val actions = Ui.row(this)
         actions.addView(Ui.actionBtn(this, R.drawable.ic_copy, "Copy") { copyText(msg.text) })
@@ -695,6 +750,9 @@ class MainActivity : Activity() {
             val rb = Ui.actionBtn(this, R.drawable.ic_refresh, "Regenerate") { regenerate() }
             actions.addView(rb)
             regenBtn = rb
+            val cb = Ui.actionBtn(this, R.drawable.ic_play, "Continue") { continueAnswer() }
+            actions.addView(cb)
+            continueBtn = cb
         }
         col.addView(actions)
     }
@@ -726,6 +784,15 @@ class MainActivity : Activity() {
     private fun addErrorRow() {
         hideEmptyState()
         val (row, col) = assistantShell()
+        // The backend's free daily budget ran out: say that plainly
+        // (and offer no retry — retrying cannot help until it resets).
+        if (Api.consumeDailyLimit()) {
+            col.addView(Ui.text(this, DAILY_LIMIT_LINE, 16f, Ui.ERROR_TEXT))
+            messagesBox.addView(row)
+            errorRow = row
+            scrollDown()
+            return
+        }
         col.addView(Ui.text(this, ERROR_LINE, 16f, Ui.ERROR_TEXT))
         val retry = Ui.text(this, "Try again", 14.5f, Ui.ACCENT, true)
         retry.setPadding(0, Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 4))
@@ -745,10 +812,14 @@ class MainActivity : Activity() {
         scrollDown()
     }
 
+    /** Only the latest answer keeps Regenerate/Continue — strip them from the previous one. */
     private fun stripRegen() {
-        val rb = regenBtn ?: return
+        val rb = regenBtn
         regenBtn = null
-        (rb.parent as? ViewGroup)?.removeView(rb)
+        if (rb != null) (rb.parent as? ViewGroup)?.removeView(rb)
+        val cb = continueBtn
+        continueBtn = null
+        if (cb != null) (cb.parent as? ViewGroup)?.removeView(cb)
     }
 
     private fun scrollDown() {
@@ -825,19 +896,79 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Long-press on one of the user's own messages: Copy, as always —
-     * and a voice message (one that still carries the hearer's raw
-     * words) also offers "Fix what I said", the learning-fixer
-     * correction flow. While an answer is in flight the fix is not
-     * offered: its regenerate step needs the answer machinery idle.
+     * Long-press on one of the user's own messages:
+     *  - a voice message (one that still carries the hearer's raw
+     *    words) offers Copy and "Fix what I said", the learning-fixer
+     *    correction flow;
+     *  - a typed message offers Copy and Edit — Edit restarts the
+     *    chat from that message with new words;
+     *  - a photo/document message is Copy only.
+     * While an answer is in flight only Copy is offered: both the
+     * fix's regenerate step and Edit's truncate-and-resend need the
+     * answer machinery idle.
      */
     private fun onUserLongPress(msg: Store.Msg) {
-        if (msg.raw.isBlank() || loading) { copyText(msg.text); return }
-        AlertDialog.Builder(this)
-            .setItems(arrayOf("Copy", "Fix what I said")) { _, which ->
-                if (which == 0) copyText(msg.text) else showFixDialog(msg)
+        when {
+            msg.raw.isNotBlank() -> {
+                if (loading) { copyText(msg.text); return }
+                AlertDialog.Builder(this)
+                    .setItems(arrayOf("Copy", "Fix what I said")) { _, which ->
+                        if (which == 0) copyText(msg.text) else showFixDialog(msg)
+                    }
+                    .show()
             }
+            msg.photo != null || msg.doc != null -> copyText(msg.text)
+            loading -> copyText(msg.text)
+            else -> AlertDialog.Builder(this)
+                .setItems(arrayOf("Copy", "Edit")) { _, which ->
+                    if (which == 0) copyText(msg.text) else showEditDialog(msg)
+                }
+                .show()
+        }
+    }
+
+    /** The edit dialog: the message's own words, ready to change. */
+    private fun showEditDialog(msg: Store.Msg) {
+        val conv = current
+        val box = Ui.col(this)
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), 0)
+        val field = EditText(this)
+        field.setText(msg.text)
+        field.textSize = 16f
+        field.setTextColor(Ui.TEXT)
+        field.setHintTextColor(Ui.MUTED)
+        field.background = null
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        field.maxLines = 4
+        field.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 6))
+        box.addView(field, Ui.matchWrap())
+        AlertDialog.Builder(this)
+            .setTitle("Edit message")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> applyEdit(conv, msg, field.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
             .show()
+        field.setSelection(field.text.length)
+    }
+
+    /**
+     * Edit, applied: the edited message and everything after it is
+     * dropped, then the new words go in as a fresh send through the
+     * normal path (answer, reminder check and all). When the edited
+     * message was the one the conversation title came from, the
+     * title is reset so the fresh send re-titles the chat.
+     */
+    private fun applyEdit(conv: Store.Conversation, msg: Store.Msg, edited: String) {
+        if (edited.isBlank() || loading) return
+        val idx = conv.messages.indexOfFirst { it === msg }
+        if (idx < 0) return
+        while (conv.messages.size > idx) conv.messages.removeAt(conv.messages.size - 1)
+        if (conv.title == msg.text.take(40)) conv.title = ""
+        if (conv === current) {
+            persist()
+            renderConversation()
+            sendUser(edited)
+        }
     }
 
     /** The correction dialog: what the hearer wrote, and the fixed text to teach it. */
@@ -913,7 +1044,18 @@ class MainActivity : Activity() {
         lastAssistantRow?.let { messagesBox.removeView(it) }
         lastAssistantRow = null
         regenBtn = null
+        continueBtn = null
         startAnswer()
+    }
+
+    /**
+     * Continue: a normal fresh send of the fixed "go on from where
+     * you stopped" line — the new answer streams in as a continuation
+     * of the cut-off one, with the whole chat as its context.
+     */
+    private fun continueAnswer() {
+        if (loading || recording) return
+        sendUser(CONTINUE_TEXT)
     }
 
     private fun retryAfterError() {
@@ -934,7 +1076,36 @@ class MainActivity : Activity() {
         persist()
         addUserRow(m)
         scrollDown()
+        maybeCreateReminder(text)
         startAnswer()
+    }
+
+    /**
+     * Reminders from chat: on a FRESH send (typed, spoken, or an
+     * edit-resend — never on regenerate), a message that asks for a
+     * reminder in plain words also goes to /api/remind, in parallel
+     * with the answer. When the server reads a reminder out of it,
+     * it is created on the phone through the Reminders machinery
+     * and confirmed with a toast; a time already past is reported
+     * and skipped, and no reminder found (or any failure) stays
+     * silent — the chat answer itself acknowledges the request.
+     */
+    private fun maybeCreateReminder(text: String) {
+        if (!text.contains("דערמאָן") && !text.contains("דערמאן") &&
+            !text.contains("remind", ignoreCase = true)) return
+        Api.remind(text) { hit ->
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (hit == null) return@runOnUiThread
+                if (hit.atMillis <= System.currentTimeMillis()) {
+                    Toast.makeText(this, "That time already passed", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                Reminders.add(this, hit.text, hit.atMillis)
+                val whenText = SimpleDateFormat("EEE, MMM d · h:mm a", Locale.US).format(hit.atMillis)
+                Toast.makeText(this, "Reminder set for $whenText", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun startAnswer() {
@@ -945,8 +1116,11 @@ class MainActivity : Activity() {
         errorRow?.let { messagesBox.removeView(it) }
         errorRow = null
         Speaker.stop()
-        if (lastUser.photo != null) startSeeAnswer(lastUser, history)
-        else startChatAnswer(lastUser, history)
+        when {
+            lastUser.photo != null -> startSeeAnswer(lastUser, history)
+            lastUser.doc != null -> startDocAnswer(lastUser, history)
+            else -> startChatAnswer(lastUser, history)
+        }
     }
 
     /** A typed/spoken question: the answer streams into a live row, word by word. */
@@ -1075,6 +1249,89 @@ class MainActivity : Activity() {
     }
 
     /**
+     * A document question: like a photo question, /api/doc is not
+     * streamed — thinking dots, then the whole answer. The document
+     * text is prepared from the stored file every time (so
+     * Regenerate re-runs the same pipeline): a text file is decoded
+     * and sent as-is; a PDF is rendered page by page (up to 3), each
+     * page is read by the vision model via /api/see, and the
+     * combined page text goes to /api/doc with the question, so the
+     * answer covers the whole document at once.
+     */
+    private fun startDocAnswer(lastUser: Store.Msg, history: List<Store.Msg>) {
+        val path = lastUser.doc ?: return
+        val thinking = addThinkingRow()
+        loading = true
+        refreshComposer()
+        val gen = ++generation
+        val h = Api.Handle()
+        handle = h
+        val file = File(path)
+        if (Docs.isPdf(lastUser.docName)) {
+            thread {
+                val pages = Docs.pdfPageJpegs(file)
+                runOnUiThread {
+                    if (gen != generation || isFinishing) return@runOnUiThread
+                    if (pages.isEmpty()) { failDocAnswer(thinking); return@runOnUiThread }
+                    Api.readPages(pages, h) { combined ->
+                        runOnUiThread {
+                            if (gen != generation || isFinishing) return@runOnUiThread
+                            if (combined.isNullOrBlank()) { failDocAnswer(thinking); return@runOnUiThread }
+                            Api.doc(combined, lastUser.text, history, h) { ans ->
+                                runOnUiThread {
+                                    if (gen != generation || isFinishing) return@runOnUiThread
+                                    finishDocAnswer(thinking, ans)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            thread {
+                val text = Docs.decodeText(file)
+                runOnUiThread {
+                    if (gen != generation || isFinishing) return@runOnUiThread
+                    if (text == null) { failDocAnswer(thinking); return@runOnUiThread }
+                    Api.doc(text, lastUser.text, history, h) { ans ->
+                        runOnUiThread {
+                            if (gen != generation || isFinishing) return@runOnUiThread
+                            finishDocAnswer(thinking, ans)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun failDocAnswer(thinking: View) {
+        loading = false
+        handle = null
+        removeThinking(thinking)
+        addErrorRow()
+        refreshComposer()
+    }
+
+    private fun finishDocAnswer(thinking: View, ans: String?) {
+        loading = false
+        handle = null
+        removeThinking(thinking)
+        if (ans != null) {
+            val m = Store.Msg("assistant", ans)
+            current.messages.add(m)
+            persist()
+            stripRegen()
+            primeAutoSpeak(m)
+            addAssistantRow(m, withRegen = true)
+            runAutoSpeak(m)
+        } else {
+            addErrorRow()
+        }
+        refreshComposer()
+        scrollDown()
+    }
+
+    /**
      * The Stop button: kill the request; the generation counter drops
      * any late callback. A half-streamed answer is kept as a finished
      * answer — what already arrived is real.
@@ -1166,12 +1423,16 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= photos =================
+    // ================= attachments =================
     private fun onAttachTap() {
         if (loading || recording) return
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Take a photo", "Choose from gallery")) { _, which ->
-                if (which == 0) takePhoto() else pickFromGallery()
+            .setItems(arrayOf("Take a photo", "Choose from gallery", "Document")) { _, which ->
+                when (which) {
+                    0 -> takePhoto()
+                    1 -> pickFromGallery()
+                    else -> pickDocument()
+                }
             }
             .show()
     }
@@ -1207,6 +1468,19 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The document picker, restricted to the four readable types (text, markdown, CSV, PDF). */
+    private fun pickDocument() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT)
+        intent.type = "*/*"
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "text/markdown", "text/csv", "application/pdf"))
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Choose a document"), REQ_DOC)
+        } catch (e: Exception) {
+            Toast.makeText(this, "No file app available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) {
@@ -1222,6 +1496,10 @@ class MainActivity : Activity() {
             REQ_GALLERY -> {
                 val uri = data?.data ?: return
                 importAndSendPhoto { Photos.importFromUri(this, uri) }
+            }
+            REQ_DOC -> {
+                val uri = data?.data ?: return
+                importAndSendDoc(uri)
             }
         }
     }
@@ -1255,6 +1533,69 @@ class MainActivity : Activity() {
         current.messages.add(m)
         if (current.title.isBlank()) {
             current.title = if (question.isNotBlank()) question.take(40) else "Photo"
+        }
+        persist()
+        addUserRow(m)
+        scrollDown()
+        startAnswer()
+    }
+
+    /** Copy the picked document into docs/ off the UI thread, then send it as a user turn. */
+    private fun importAndSendDoc(uri: Uri) {
+        val question = input.text.toString().trim()
+        input.text.clear()
+        refreshComposer()
+        thread {
+            val name = docDisplayName(uri)
+            val f = Docs.importFromUri(this, uri, name)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (f == null) {
+                    Toast.makeText(this, "That file could not be read", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                sendDoc(f, name, question)
+            }
+        }
+    }
+
+    /**
+     * The picked file's display name, with the extension completed
+     * from the picker's MIME type when the name itself has none of
+     * the readable ones — the stored name is what later tells a PDF
+     * from a text file.
+     */
+    private fun docDisplayName(uri: Uri): String {
+        var name = ""
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { cur ->
+                val idx = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cur.moveToFirst()) name = cur.getString(idx) ?: ""
+            }
+        } catch (e: Exception) { /* fall through to the path segment */ }
+        if (name.isBlank()) name = uri.lastPathSegment?.substringAfterLast('/') ?: "document"
+        if (!Docs.isPdf(name) && !Docs.isText(name)) {
+            name += when (contentResolver.getType(uri)) {
+                "application/pdf" -> ".pdf"
+                "text/csv" -> ".csv"
+                "text/markdown" -> ".md"
+                else -> ".txt"
+            }
+        }
+        return name
+    }
+
+    private fun sendDoc(f: File, name: String, question: String) {
+        if (loading || recording) {
+            Toast.makeText(this, "Please wait for the current answer first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        errorRow?.let { messagesBox.removeView(it) }
+        errorRow = null
+        val m = Store.Msg("user", question, doc = f.absolutePath, docName = name)
+        current.messages.add(m)
+        if (current.title.isBlank()) {
+            current.title = if (question.isNotBlank()) question.take(40) else name.take(40)
         }
         persist()
         addUserRow(m)
@@ -1344,6 +1685,7 @@ class MainActivity : Activity() {
                 persist()
                 addUserRow(m)
                 scrollDown()
+                maybeCreateReminder(heard)
                 startAnswer()
             }
         }
@@ -1370,7 +1712,11 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 41
         private const val REQ_CAMERA = 42
         private const val REQ_GALLERY = 43
+        private const val REQ_DOC = 44
         private const val ERROR_LINE = "Something went wrong. Try again."
+        private const val DAILY_LIMIT_LINE =
+            "The free daily limit is used up — the brain rests until 7:00 PM, then it works again on its own."
+        private const val CONTINUE_TEXT = "האַלט אָן וווּ דו האָסט אָפּגעשטעלט און גיי ווײַטער"
         private val TYPING_FRAMES = arrayOf("●", "● ●", "● ● ●")
         private val EXAMPLES = listOf(
             "Write a letter to my boss asking to be paid",

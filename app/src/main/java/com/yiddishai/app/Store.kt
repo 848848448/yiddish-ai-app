@@ -20,8 +20,15 @@ object Store {
      * the server's learning fixer corrected it into [text] — kept so
      * the owner can teach the fixer ("Fix what I said"); "" for
      * typed/photo turns and for anything saved before 0.5.0.
+     * [doc] is the absolute path of the stored document file for a
+     * document question (files/docs/, user turns only) and [docName]
+     * its display name; both null/"" for everything else and for
+     * anything saved before 0.7.0.
      */
-    data class Msg(val role: String, val text: String, val photo: String? = null, val raw: String = "")   // role: "user" | "assistant"
+    data class Msg(
+        val role: String, val text: String, val photo: String? = null, val raw: String = "",
+        val doc: String? = null, val docName: String = ""
+    )   // role: "user" | "assistant"
 
     class Conversation(
         val id: Long,
@@ -50,10 +57,16 @@ object Store {
                 for (j in 0 until ma.length()) {
                     val m = ma.getJSONObject(j)
                     val p = m.optString("p", "")
+                    val d = m.optString("d", "")
                     // Keys: "r" is the role (taken since 0.3.0), so the
                     // hearer's raw words live under "w"; absent in old
-                    // stores, where raw simply reads as "".
-                    msgs.add(Msg(m.optString("r", "user"), m.optString("t", ""), if (p.isBlank()) null else p, m.optString("w", "")))
+                    // stores, where raw simply reads as "". Same for
+                    // the document path/name under "d"/"n" (0.7.0).
+                    msgs.add(Msg(
+                        m.optString("r", "user"), m.optString("t", ""),
+                        if (p.isBlank()) null else p, m.optString("w", ""),
+                        if (d.isBlank()) null else d, m.optString("n", "")
+                    ))
                 }
                 out.add(Conversation(
                     o.optLong("id", 0L),
@@ -80,6 +93,8 @@ object Store {
                     val mo = JSONObject().put("r", m.role).put("t", m.text)
                     if (m.photo != null) mo.put("p", m.photo)
                     if (m.raw.isNotBlank()) mo.put("w", m.raw)
+                    if (m.doc != null) mo.put("d", m.doc)
+                    if (m.docName.isNotBlank()) mo.put("n", m.docName)
                     ma.put(mo)
                 }
                 o.put("msgs", ma)

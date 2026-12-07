@@ -29,7 +29,21 @@ import kotlin.concurrent.thread
  *  - POST /api/fix    {heard: <raw>, meant: <correct Yiddish>} ->
  *    {ok} — teaches the fixer one correction pair.
  *  - POST /api/see    {image: base64 jpeg, question?, history?} ->
- *    {seen, answer} for photo questions.
+ *    {seen, answer} for photo questions. [readPages] reuses it page
+ *    by page for PDFs and keeps only the "seen" text.
+ *  - POST /api/doc    {text, question?, history?} -> {answer} for
+ *    document questions (the server caps text at 20,000 chars).
+ *  - POST /api/remind {message} -> {reminder: {text, at} | null} —
+ *    the server's own reading of a reminder request; "at" is
+ *    "YYYY-MM-DDTHH:MM" in America/New_York local time.
+ *
+ * The backend runs on a free daily neuron budget. When it runs out,
+ * requests fail with a body naming the daily allocation (error 4006
+ * / "daily free allocation"); [noteFailure] spots that in the error
+ * body and [consumeDailyLimit] lets the UI swap its generic failure
+ * line for the plain "limit is used up" one, once. Streaming chat
+ * cannot read its error body — but its plain-retry fallback can, so
+ * the detection still lands.
  */
 object Api {
     const val BASE = "https://yiddish-ai.yiddish-ai.workers.dev"
@@ -44,14 +58,47 @@ object Api {
         }
     }
 
-    /** The last 10 turns as the server wants them; a photo turn speaks with its caption (or a placeholder). */
+    /** The last 10 turns as the server wants them; a photo/doc turn speaks with its caption (or a placeholder). */
     private fun historyJson(history: List<Store.Msg>): JSONArray {
         val hist = JSONArray()
         for (m in history.takeLast(10)) {
-            val content = if (m.photo != null && m.text.isBlank()) "[photo]" else m.text
+            val content = when {
+                m.photo != null && m.text.isBlank() -> "[photo]"
+                m.doc != null && m.text.isBlank() -> "[document: " + m.docName.ifBlank { "file" } + "]"
+                else -> m.text
+            }
             hist.put(JSONObject().put("role", m.role).put("content", content))
         }
         return hist
+    }
+
+    // ---- the free daily budget: detection of the allocation error ----
+
+    @Volatile private var dailyLimitHit = false
+
+    /** Every request starts by clearing the flag; only its own failure may set it again. */
+    private fun resetFailure() { dailyLimitHit = false }
+
+    /**
+     * Read a failed request's error body (when there is one) and
+     * remember when it names the daily-allocation error — the body
+     * carries "4006" or "daily free allocation". An unreadable body
+     * leaves the flag clear and the failure stays generic.
+     */
+    private fun noteFailure(c: HttpURLConnection) {
+        try {
+            val body = c.errorStream?.bufferedReader()?.readText() ?: return
+            if (body.contains("4006") || body.contains("daily free allocation", ignoreCase = true)) {
+                dailyLimitHit = true
+            }
+        } catch (e: Exception) { /* no readable body — the generic failure stands */ }
+    }
+
+    /** True exactly once after a request died on the free daily budget; consuming clears it. */
+    fun consumeDailyLimit(): Boolean {
+        val hit = dailyLimitHit
+        dailyLimitHit = false
+        return hit
     }
 
     private fun openJson(path: String, handle: Handle, readTimeout: Int): HttpURLConnection {
@@ -66,6 +113,7 @@ object Api {
 
     /** One plain (non-streaming) chat round-trip; null on any failure. Runs on the caller's thread. */
     private fun chatOnce(message: String, history: List<Store.Msg>, handle: Handle): String? {
+        resetFailure()
         return try {
             val c = openJson("/api/chat", handle, 45000)
             val body = JSONObject().put("message", message).put("history", historyJson(history)).toString()
@@ -73,7 +121,7 @@ object Api {
             if (c.responseCode in 200..299) {
                 val a = JSONObject(c.inputStream.bufferedReader().readText()).optString("answer", "")
                 if (a.isNotBlank()) a else null
-            } else null
+            } else { noteFailure(c); null }
         } catch (e: Exception) { null }
     }
 
@@ -103,6 +151,7 @@ object Api {
         onDone: (String?) -> Unit
     ) {
         thread {
+            resetFailure()
             val acc = StringBuilder()
             var gotAny = false
             try {
@@ -166,6 +215,7 @@ object Api {
      */
     fun listen(audio: ByteArray, handle: Handle, cb: (String?, String?) -> Unit) {
         thread {
+            resetFailure()
             var heard: String? = null
             var raw: String? = null
             try {
@@ -183,7 +233,7 @@ object Api {
                         heard = h
                         raw = j.optString("raw", "")
                     }
-                }
+                } else noteFailure(c)
             } catch (e: Exception) { heard = null; raw = null }
             if (!handle.cancelled) cb(heard, raw)
         }
@@ -223,6 +273,7 @@ object Api {
      */
     fun see(jpeg: ByteArray, question: String, history: List<Store.Msg>, handle: Handle, cb: (String?) -> Unit) {
         thread {
+            resetFailure()
             var answer: String? = null
             try {
                 val c = openJson("/api/see", handle, 90000)
@@ -235,9 +286,115 @@ object Api {
                 if (c.responseCode in 200..299) {
                     val a = JSONObject(c.inputStream.bufferedReader().readText()).optString("answer", "")
                     if (a.isNotBlank()) answer = a
-                }
+                } else noteFailure(c)
             } catch (e: Exception) { answer = null }
             if (!handle.cancelled) cb(answer)
+        }
+    }
+
+    /**
+     * One rendered document page -> the vision model's reading of it
+     * (the "seen" text only, no answer). Runs on the caller's thread;
+     * null on any failure. Used by [readPages] for PDFs.
+     */
+    private fun seeOnce(jpeg: ByteArray, handle: Handle): String? {
+        return try {
+            val c = openJson("/api/see", handle, 90000)
+            val body = JSONObject()
+                .put("image", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                .put("question", "")
+                .toString()
+            c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+            if (c.responseCode in 200..299) {
+                JSONObject(c.inputStream.bufferedReader().readText()).optString("seen", "")
+            } else { noteFailure(c); null }
+        } catch (e: Exception) { null }
+    }
+
+    /**
+     * Read a PDF's rendered pages one by one, in order, and hand
+     * back the combined "seen" text (pages joined by a blank line;
+     * a page that reads as nothing contributes nothing). Null when
+     * any page request itself fails.
+     */
+    fun readPages(jpegs: List<ByteArray>, handle: Handle, cb: (String?) -> Unit) {
+        thread {
+            resetFailure()
+            val parts = mutableListOf<String>()
+            var failed = false
+            for (jpg in jpegs) {
+                if (handle.cancelled) return@thread
+                val seen = seeOnce(jpg, handle)
+                if (seen == null) { failed = true; break }
+                if (seen.isNotBlank()) parts.add(seen)
+            }
+            if (!handle.cancelled) cb(if (failed) null else parts.joinToString("\n\n"))
+        }
+    }
+
+    /**
+     * A document's text plus an optional typed question -> the
+     * brain's Yiddish answer about it. The server caps the text at
+     * 20,000 chars (a longer text fails with 413, which lands here
+     * as null like any other failure). Null on any failure.
+     */
+    fun doc(text: String, question: String, history: List<Store.Msg>, handle: Handle, cb: (String?) -> Unit) {
+        thread {
+            resetFailure()
+            var answer: String? = null
+            try {
+                val c = openJson("/api/doc", handle, 90000)
+                val body = JSONObject()
+                    .put("text", text)
+                    .put("question", question)
+                    .put("history", historyJson(history))
+                    .toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val a = JSONObject(c.inputStream.bufferedReader().readText()).optString("answer", "")
+                    if (a.isNotBlank()) answer = a
+                } else noteFailure(c)
+            } catch (e: Exception) { answer = null }
+            if (!handle.cancelled) cb(answer)
+        }
+    }
+
+    /** One parsed reminder from /api/remind: what to remind about, and when (epoch millis). */
+    class ReminderHit(val text: String, val atMillis: Long)
+
+    /**
+     * Ask the server to read a reminder out of a chat message:
+     * {message} -> {reminder: {text, at} | null}, where "at" is
+     * "YYYY-MM-DDTHH:MM" in America/New_York local time — parsed to
+     * epoch millis here. cb(null) when the server found no reminder
+     * in the message, or on any failure (the caller stays silent
+     * either way). Fire-and-forget: no Handle, like [fix].
+     */
+    fun remind(message: String, cb: (ReminderHit?) -> Unit) {
+        thread {
+            var hit: ReminderHit? = null
+            try {
+                val c = URL(BASE + "/api/remind").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("message", message).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val r = JSONObject(c.inputStream.bufferedReader().readText()).optJSONObject("reminder")
+                    if (r != null) {
+                        val text = r.optString("text", "")
+                        val at = r.optString("at", "")
+                        if (text.isNotBlank() && at.isNotBlank()) {
+                            val ldt = java.time.LocalDateTime.parse(at, java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
+                            val millis = ldt.atZone(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli()
+                            hit = ReminderHit(text, millis)
+                        }
+                    }
+                }
+            } catch (e: Exception) { hit = null }
+            cb(hit)
         }
     }
 }
