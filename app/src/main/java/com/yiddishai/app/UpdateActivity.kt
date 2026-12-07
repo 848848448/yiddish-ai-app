@@ -84,21 +84,16 @@ class UpdateActivity : Activity() {
         sc.addView(col)
         setContentView(sc)
 
-        // header: accent badge with the chat-bubble brand mark
+        // header: the brand badge — same gradient mark as the launcher icon
         val badgeRow = Ui.row(this)
         badgeRow.gravity = Gravity.CENTER
-        val badge = FrameLayout(this)
-        badge.background = Ui.circle(Ui.ACCENT)
-        val bIcon = Ui.icon(this, R.drawable.ic_chat, Color.WHITE, 38)
-        bIcon.layoutParams = FrameLayout.LayoutParams(Ui.dp(this, 38), Ui.dp(this, 38), Gravity.CENTER)
-        badge.addView(bIcon)
-        badgeRow.addView(badge, LinearLayout.LayoutParams(Ui.dp(this, 74), Ui.dp(this, 74)))
+        badgeRow.addView(Ui.brandBadge(this, 76))
         col.addView(badgeRow)
         val name = Ui.text(this, "דערהייַנטיקונגען", 24f, Ui.TEXT, true)
         name.gravity = Gravity.CENTER
         name.setPadding(0, Ui.dp(this, 12), 0, 0)
         col.addView(name)
-        val sub = Ui.muted(this, "דיין ווערסיע: " + Update.currentVersionName(this), 14f)
+        val sub = Ui.muted(this, getString(R.string.app_name) + " · דיין ווערסיע: " + Update.currentVersionName(this), 14f)
         sub.gravity = Gravity.CENTER
         col.addView(sub)
         col.addView(Ui.spacer(this, 20))
