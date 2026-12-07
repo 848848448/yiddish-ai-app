@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Gradient-look brand background, built from layered shapes (vector
+         drawables have no gradient fills on this path): a deep teal base,
+         a darker shade pooled at the bottom-right, a bright green glow at
+         the top-left, and a faint white sheen. Full-bleed — the system
+         mask crops it into the icon shape. -->
+    <path android:fillColor="#00695C"
+        android:pathData="M0,0 h108 v108 h-108 Z" />
+    <path android:fillColor="#004D40" android:fillAlpha="0.6"
+        android:pathData="M30,102 a64,48 0 1,0 128,0 a64,48 0 1,0 -128,0" />
+    <path android:fillColor="#00A884"
+        android:pathData="M-50,8 a72,54 0 1,0 144,0 a72,54 0 1,0 -144,0" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.08"
+        android:pathData="M58,16 a30,20 0 1,0 60,0 a30,20 0 1,0 -60,0" />
+</vector>

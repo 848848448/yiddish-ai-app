@@ -1,17 +1,18 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Speech bubble (the app is a voice you talk to) with three dots,
-         centred and scaled up from the 24dp chat-bubble motif. -->
-    <group android:translateX="13.5" android:translateY="13.5"
-        android:scaleX="3.375" android:scaleY="3.375">
-        <path android:fillColor="#FFFFFF"
-            android:pathData="M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z" />
-        <path android:fillColor="#00A884"
-            android:pathData="M5.4,11a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0" />
-        <path android:fillColor="#00A884"
-            android:pathData="M10.4,11a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0" />
-        <path android:fillColor="#00A884"
-            android:pathData="M15.4,11a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0" />
-    </group>
+    <!-- The brand mark: a white speech bubble (the voice you talk to) with
+         three deep-green dots and a small AI spark at its top-right.
+         Bubble body: x 27..81, y 28..71, corner radius 13; tail tip at
+         (37,84). Also used in-app as the avatar glyph (Ui.brandBadge). -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M88,15 L90,20 L95,22 L90,24 L88,29 L86,24 L81,22 L86,20 Z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M40,28 L68,28 A13,13 0 0 1 81,41 L81,58 A13,13 0 0 1 68,71 L52,71 L37,84 L40.5,71 L40,71 A13,13 0 0 1 27,58 L27,41 A13,13 0 0 1 40,28 Z" />
+    <path android:fillColor="#00695C"
+        android:pathData="M38.1,49.5 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0" />
+    <path android:fillColor="#00695C"
+        android:pathData="M49.6,49.5 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0" />
+    <path android:fillColor="#00695C"
+        android:pathData="M61.1,49.5 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0" />
 </vector>
