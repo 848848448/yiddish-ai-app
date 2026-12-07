@@ -21,9 +21,13 @@ import kotlin.concurrent.thread
  * Endpoints used by the app:
  *  - POST /api/chat   {message, history?, stream?} — with stream:true
  *    the answer arrives as server-sent events, word by word.
- *  - POST /api/listen raw m4a bytes -> {heard} (transcription only;
- *    the answer then goes through /api/chat, so voice turns carry
- *    the conversation history like typed ones).
+ *  - POST /api/listen raw m4a bytes -> {heard, raw} ("heard" is the
+ *    server's fixed Yiddish — its learning fixer corrects the raw
+ *    Whisper output; "raw" is what the hearer actually wrote). The
+ *    answer then goes through /api/chat, so voice turns carry the
+ *    conversation history like typed ones.
+ *  - POST /api/fix    {heard: <raw>, meant: <correct Yiddish>} ->
+ *    {ok} — teaches the fixer one correction pair.
  *  - POST /api/see    {image: base64 jpeg, question?, history?} ->
  *    {seen, answer} for photo questions.
  */
@@ -153,13 +157,17 @@ object Api {
     }
 
     /**
-     * Recorded voice (m4a bytes) -> the words it heard, nothing more.
-     * Null when nothing usable came back. The answer is a separate
-     * /api/chat call, so spoken turns join the conversation memory.
+     * Recorded voice (m4a bytes) -> what it heard, in two forms: the
+     * fixed Yiddish the chat should run on, and the hearer's raw
+     * words (kept on the message so a wrong fix can be corrected via
+     * /api/fix). Callback gets (heard, raw); heard is null when
+     * nothing usable came back. The answer is a separate /api/chat
+     * call, so spoken turns join the conversation memory.
      */
-    fun listen(audio: ByteArray, handle: Handle, cb: (String?) -> Unit) {
+    fun listen(audio: ByteArray, handle: Handle, cb: (String?, String?) -> Unit) {
         thread {
             var heard: String? = null
+            var raw: String? = null
             try {
                 val c = URL(BASE + "/api/listen").openConnection() as HttpURLConnection
                 handle.conn = c
@@ -169,11 +177,41 @@ object Api {
                 c.doOutput = true
                 c.outputStream.write(audio)
                 if (c.responseCode in 200..299) {
-                    val h = JSONObject(c.inputStream.bufferedReader().readText()).optString("heard", "")
-                    if (h.isNotBlank()) heard = h
+                    val j = JSONObject(c.inputStream.bufferedReader().readText())
+                    val h = j.optString("heard", "")
+                    if (h.isNotBlank()) {
+                        heard = h
+                        raw = j.optString("raw", "")
+                    }
                 }
-            } catch (e: Exception) { heard = null }
-            if (!handle.cancelled) cb(heard)
+            } catch (e: Exception) { heard = null; raw = null }
+            if (!handle.cancelled) cb(heard, raw)
+        }
+    }
+
+    /**
+     * Teach the server's learning fixer one correction pair: [raw] is
+     * what the hearer actually wrote, [meant] is the correct Yiddish.
+     * The server saves the pair and, next time the same sounds come
+     * in, returns the correction directly. cb(true) only when the
+     * server confirmed the save with {ok:true}.
+     */
+    fun fix(raw: String, meant: String, cb: (Boolean) -> Unit) {
+        thread {
+            var ok = false
+            try {
+                val c = URL(BASE + "/api/fix").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("heard", raw).put("meant", meant).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    ok = JSONObject(c.inputStream.bufferedReader().readText()).optBoolean("ok", false)
+                }
+            } catch (e: Exception) { ok = false }
+            cb(ok)
         }
     }
 

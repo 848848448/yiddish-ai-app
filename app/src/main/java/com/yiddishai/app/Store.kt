@@ -16,8 +16,12 @@ object Store {
     /**
      * One turn. [photo] is the absolute path of the stored photo file
      * for a photo question (user turns only); null for plain text.
+     * [raw] is what the hearer actually wrote for a voice turn, before
+     * the server's learning fixer corrected it into [text] — kept so
+     * the owner can teach the fixer ("Fix what I said"); "" for
+     * typed/photo turns and for anything saved before 0.5.0.
      */
-    data class Msg(val role: String, val text: String, val photo: String? = null)   // role: "user" | "assistant"
+    data class Msg(val role: String, val text: String, val photo: String? = null, val raw: String = "")   // role: "user" | "assistant"
 
     class Conversation(
         val id: Long,
@@ -46,7 +50,10 @@ object Store {
                 for (j in 0 until ma.length()) {
                     val m = ma.getJSONObject(j)
                     val p = m.optString("p", "")
-                    msgs.add(Msg(m.optString("r", "user"), m.optString("t", ""), if (p.isBlank()) null else p))
+                    // Keys: "r" is the role (taken since 0.3.0), so the
+                    // hearer's raw words live under "w"; absent in old
+                    // stores, where raw simply reads as "".
+                    msgs.add(Msg(m.optString("r", "user"), m.optString("t", ""), if (p.isBlank()) null else p, m.optString("w", "")))
                 }
                 out.add(Conversation(
                     o.optLong("id", 0L),
@@ -72,6 +79,7 @@ object Store {
                 for (m in c.messages) {
                     val mo = JSONObject().put("r", m.role).put("t", m.text)
                     if (m.photo != null) mo.put("p", m.photo)
+                    if (m.raw.isNotBlank()) mo.put("w", m.raw)
                     ma.put(mo)
                 }
                 o.put("msgs", ma)

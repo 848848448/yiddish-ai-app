@@ -47,8 +47,11 @@ import kotlin.concurrent.thread
  * and speakable aloud with the phone's own voice. Conversations are
  * saved automatically (see [Store]) and reopen from the side drawer;
  * every turn — typed, spoken or photo — carries the conversation
- * history, so the AI remembers what was said. Errors surface as one
- * short clean line — never raw error text.
+ * history, so the AI remembers what was said. A voice message that
+ * was heard wrong can be taught better: long-press it and choose
+ * "Fix what I said" (the server's learning fixer remembers the
+ * correction). Errors surface as one short clean line — never raw
+ * error text.
  */
 class MainActivity : Activity() {
 
@@ -576,7 +579,7 @@ class MainActivity : Activity() {
         tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
         tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
         tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
-        tv.setOnLongClickListener { copyText(msg.text); true }
+        tv.setOnLongClickListener { onUserLongPress(msg); true }
         row.addView(Ui.filler(this))
         row.addView(tv)
         return row
@@ -618,7 +621,7 @@ class MainActivity : Activity() {
             tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
             tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
             tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
-            tv.setOnLongClickListener { copyText(msg.text); true }
+            tv.setOnLongClickListener { onUserLongPress(msg); true }
             col.addView(tv, Ui.matchWrap(Ui.dp(this, 6), 0))
         }
         row.addView(Ui.filler(this))
@@ -800,6 +803,86 @@ class MainActivity : Activity() {
         i.type = "text/plain"
         i.putExtra(Intent.EXTRA_TEXT, s)
         startActivity(Intent.createChooser(i, "Share"))
+    }
+
+    /**
+     * Long-press on one of the user's own messages: Copy, as always —
+     * and a voice message (one that still carries the hearer's raw
+     * words) also offers "Fix what I said", the learning-fixer
+     * correction flow. While an answer is in flight the fix is not
+     * offered: its regenerate step needs the answer machinery idle.
+     */
+    private fun onUserLongPress(msg: Store.Msg) {
+        if (msg.raw.isBlank() || loading) { copyText(msg.text); return }
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("Copy", "Fix what I said")) { _, which ->
+                if (which == 0) copyText(msg.text) else showFixDialog(msg)
+            }
+            .show()
+    }
+
+    /** The correction dialog: what the hearer wrote, and the fixed text to teach it. */
+    private fun showFixDialog(msg: Store.Msg) {
+        val conv = current
+        val box = Ui.col(this)
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 10), Ui.dp(this, 20), 0)
+        box.addView(Ui.muted(this, "Heard as: " + msg.raw, 13.5f))
+        val field = EditText(this)
+        field.setText(msg.text)
+        field.textSize = 16f
+        field.setTextColor(Ui.TEXT)
+        field.setHintTextColor(Ui.MUTED)
+        field.background = null
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        field.maxLines = 4
+        field.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 6))
+        box.addView(field, Ui.matchWrap())
+        AlertDialog.Builder(this)
+            .setTitle("Fix what I said")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> saveFix(conv, msg, field.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        field.setSelection(field.text.length)
+    }
+
+    /**
+     * Save one correction: the server learns the pair first; only on
+     * its confirmation does anything change here. On success the
+     * message's text becomes the corrected text (its raw words stay,
+     * so it can be fixed again), and when it is the last exchange the
+     * answer is regenerated for the corrected text — an older message
+     * is only re-labelled, because regenerating it would rewrite
+     * everything that was said after it.
+     */
+    private fun saveFix(conv: Store.Conversation, msg: Store.Msg, edited: String) {
+        if (edited.isBlank()) return
+        Api.fix(msg.raw, edited) { ok ->
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (!ok) {
+                    Toast.makeText(this, "Could not save the fix", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                Toast.makeText(this, "Saved — I'll get it right next time", Toast.LENGTH_SHORT).show()
+                if (edited == msg.text) return@runOnUiThread   // the pair is taught; nothing on screen changes
+                // The message lives in its own conversation, which may
+                // no longer be the one on screen if the user switched
+                // chats while the save was in flight.
+                val idx = conv.messages.indexOfFirst { it === msg }
+                if (idx < 0) return@runOnUiThread
+                conv.messages[idx] = msg.copy(text = edited)
+                if (conv.title == msg.text.take(40)) conv.title = edited.take(40)
+                if (conv === current) persist() else Store.save(this, convs)
+                if (conv !== current) return@runOnUiThread
+                renderConversation()
+                val lastUserIdx = current.messages.indexOfLast { it.role == "user" }
+                if (idx == lastUserIdx && !loading) {
+                    if (current.messages.lastOrNull()?.role == "assistant") regenerate()
+                    else startAnswer()
+                }
+            }
+        }
     }
 
     /** Resend the last user message, replacing its answer. */
@@ -1201,10 +1284,13 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Voice turn, two steps: /api/listen transcribes the recording,
-     * the heard words become a normal user message, and /api/chat
-     * answers it WITH the conversation history — so spoken turns
-     * remember the chat exactly like typed ones.
+     * Voice turn, two steps: /api/listen transcribes the recording
+     * (the server's learning fixer already corrected the hearer's raw
+     * words into Yiddish; both forms come back — the raw words are
+     * saved on the message so a wrong fix can be taught better), the
+     * heard words become a normal user message, and /api/chat answers
+     * it WITH the conversation history — so spoken turns remember the
+     * chat exactly like typed ones.
      */
     private fun stopAndSend() {
         if (!recording) return
@@ -1221,7 +1307,7 @@ class MainActivity : Activity() {
         val gen = ++generation
         val h = Api.Handle()
         handle = h
-        Api.listen(bytes, h) { heard ->
+        Api.listen(bytes, h) { heard, raw ->
             runOnUiThread {
                 if (gen != generation || isFinishing) return@runOnUiThread
                 loading = false
@@ -1232,7 +1318,7 @@ class MainActivity : Activity() {
                     refreshComposer()
                     return@runOnUiThread
                 }
-                val m = Store.Msg("user", heard)
+                val m = Store.Msg("user", heard, raw = raw ?: "")
                 current.messages.add(m)
                 if (current.title.isBlank()) current.title = heard.take(40)
                 persist()
