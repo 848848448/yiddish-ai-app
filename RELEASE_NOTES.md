@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.4.0
+- Answers can be spoken aloud: tap the speaker under any answer to hear it read in a Hebrew voice — and in Settings you can have every answer spoken automatically.
+- Ask about a photo: attach a picture from the camera or the gallery and ask about it in Yiddish.
+- Answers now know the live weather and the latest news headlines when you ask about them.
+- Answers appear word by word as they are written, instead of all at once.
+- Voice messages now join the conversation memory — speak, then ask a follow-up, and it remembers.
+- Reminders: set a reminder with a date and time from the side menu, and the app reminds you right on the phone.
+
 ## 0.3.0
 - The app is now in English, with a clean new design in the style of today's AI apps: a white screen, answers as plain text, and one simple message bar.
 - Conversation history: your chats are saved automatically — reopen any of them from the side menu.
