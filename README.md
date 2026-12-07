@@ -16,7 +16,7 @@ on the dispatch-app pattern (same Gradle setup, same self-update
 machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.5.0 (versionCode 5)
+- **version:** 0.6.0 (versionCode 6)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
   - `POST /api/chat` — JSON `{"message": "...", "history": [{"role": "user"|"assistant", "content": "..."}], "stream": true}` → plain `{"answer": "..."}`, or with `"stream": true` a `text/event-stream` of `data:` chunks (`choices[0].delta.content`, ends with `data: [DONE]`); the server also injects live weather (Monroe NY) and live news headlines when the question is about them (history optional; server keeps the last 10 turns)
   - `POST /api/listen` — raw m4a bytes → `{"heard": "...", "raw": "..."}` (the server's learning fixer corrects the raw Whisper output into "heard"; "raw" is what the hearer actually wrote — the app keeps it on the message so a wrong fix can be corrected; the app then answers via `/api/chat`, so voice turns carry history)
@@ -39,6 +39,7 @@ app/
     AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES + POST_NOTIFICATIONS + SCHEDULE_EXACT_ALARM; label = @string/app_name ("Yiddish AI", res/values/strings.xml — the ONE place the display name lives)
     java/com/yiddishai/app/
       MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo turns, stop/regenerate, "Fix what I said" corrections
+      RichText.kt                 hand-rolled assistant-answer renderer: paragraphs, bold, inline code, lists, and fenced code panels with per-block Copy buttons (including live during streaming); also extracts the speakable non-code text
       Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see (HttpURLConnection, background thread, cancellable Handle)
       Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo paths and the hearer's raw words, titles, current id) + the speak-auto setting
       Recorder.kt                 MediaRecorder → AAC m4a, 16 kHz mono, 120 s cap, cacheDir

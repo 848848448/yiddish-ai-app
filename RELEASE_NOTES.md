@@ -1,5 +1,8 @@
 # Release Notes
 
+## 0.6.0
+- Answers now render beautifully — code appears in its own panel with a Copy button, bold and lists display properly, and you can watch the code take shape as it streams in.
+
 ## 0.5.0
 - The voice fixer learns from your corrections: if a voice message was heard wrong, long-press it, choose "Fix what I said", and type what you really said — the app remembers it and gets it right next time.
 
