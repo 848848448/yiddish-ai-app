@@ -59,6 +59,11 @@ object Ui {
     val SEND_BG: Int get() = if (dark) Color.WHITE else Color.rgb(13, 13, 13)                    // ChatGPT send disc
     val SEND_FG: Int get() = if (dark) Color.rgb(13, 13, 13) else Color.WHITE
     val ERROR_TEXT: Int get() = if (dark) Color.rgb(255, 130, 135) else Color.rgb(190, 40, 45)
+    val CODE_PANEL: Int get() = if (dark) Color.rgb(34, 34, 36) else Color.rgb(23, 23, 23)
+    val CODE_TEXT: Int = Color.rgb(238, 238, 238)
+    val CODE_MUTED: Int = Color.rgb(170, 170, 175)
+    val CODE_STROKE: Int get() = if (dark) Color.rgb(58, 58, 60) else Color.rgb(48, 48, 48)
+    val INLINE_CODE_BG: Int get() = if (dark) Color.rgb(38, 38, 38) else Color.rgb(238, 238, 238)
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 

@@ -50,8 +50,10 @@ import kotlin.concurrent.thread
  * history, so the AI remembers what was said. A voice message that
  * was heard wrong can be taught better: long-press it and choose
  * "Fix what I said" (the server's learning fixer remembers the
- * correction). Errors surface as one short clean line — never raw
- * error text.
+ * correction). Assistant answers render through [RichText]:
+ * prose, bold, lists and fenced code panels with their own Copy
+ * buttons, including while an answer is streaming. Errors surface
+ * as one short clean line — never raw error text.
  */
 class MainActivity : Activity() {
 
@@ -86,20 +88,20 @@ class MainActivity : Activity() {
 
     // ---- streaming state: the live answer row being filled word by word ----
     private var liveRow: View? = null
-    private var liveTv: TextView? = null
+    private var liveBody: LinearLayout? = null
     private var liveCol: LinearLayout? = null
     private val streamText = StringBuilder()
     private var streamDirty = false
 
     private val streamTick = object : Runnable {
         override fun run() {
-            val tv = liveTv
-            if (tv != null && streamDirty) {
-                tv.text = streamText.toString()
+            val body = liveBody
+            if (body != null && streamDirty) {
+                RichText.renderInto(body, streamText.toString(), final = false)
                 streamDirty = false
                 scrollDown()
             }
-            if (liveTv != null) handler.postDelayed(this, 60)
+            if (liveBody != null) handler.postDelayed(this, 60)
         }
     }
 
@@ -471,7 +473,7 @@ class MainActivity : Activity() {
         typingTv = null
         handler.removeCallbacks(typingTick)
         liveRow = null
-        liveTv = null
+        liveBody = null
         liveCol = null
         streamText.setLength(0)
         streamDirty = false
@@ -665,12 +667,22 @@ class MainActivity : Activity() {
     private fun addAssistantRow(msg: Store.Msg, withRegen: Boolean) {
         hideEmptyState()
         val (row, col) = assistantShell()
-        val tv = Ui.text(this, msg.text, 16f, Ui.TEXT)
-        tv.setOnLongClickListener { copyText(msg.text); true }
-        col.addView(tv)
+        val body = RichText.render(this, msg.text, final = true)
+        setAnswerLongPress(body, msg.text)
+        col.addView(body)
         attachAnswerActions(col, msg, withRegen)
         messagesBox.addView(row)
         lastAssistantRow = row
+    }
+
+    /** Long-press anywhere in a rendered answer copies the raw answer, except on a code Copy control. */
+    private fun setAnswerLongPress(view: View, raw: String) {
+        if (view.tag == RichText.COPY_TAG) return
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) setAnswerLongPress(view.getChildAt(i), raw)
+            return
+        }
+        view.setOnLongClickListener { copyText(raw); true }
     }
 
     /** Copy · Share · Speak (· Regenerate on the latest answer) under an answer. */
@@ -761,7 +773,9 @@ class MainActivity : Activity() {
             Speaker.stop()   // Speaker.onFinished flips the icon back
             return
         }
-        if (!Speaker.speak(speakId(msg), msg.text)) {
+        val toSpeak = RichText.speakableText(msg.text)
+        if (toSpeak.isBlank()) return   // code-only answers have nothing to read aloud
+        if (!Speaker.speak(speakId(msg), toSpeak)) {
             Toast.makeText(this, "Voice is not available on this phone", Toast.LENGTH_SHORT).show()
             return
         }
@@ -779,7 +793,7 @@ class MainActivity : Activity() {
 
     /** Before an auto-spoken answer's action row is built: prime its Speak button to show Stop. */
     private fun primeAutoSpeak(msg: Store.Msg) {
-        if (Store.speakAuto(this)) {
+        if (Store.speakAuto(this) && RichText.speakableText(msg.text).isNotBlank()) {
             clearSpeakingUi()
             speakingMsg = msg
         }
@@ -788,7 +802,12 @@ class MainActivity : Activity() {
     /** After the action row exists: start the primed auto-speak, or quietly give up. */
     private fun runAutoSpeak(msg: Store.Msg) {
         if (speakingMsg !== msg) return
-        if (!Speaker.speak(speakId(msg), msg.text)) clearSpeakingUi()
+        val toSpeak = RichText.speakableText(msg.text)
+        if (toSpeak.isBlank()) {
+            clearSpeakingUi()
+            return
+        }
+        if (!Speaker.speak(speakId(msg), toSpeak)) clearSpeakingUi()
     }
 
     // ================= answer actions =================
@@ -944,7 +963,7 @@ class MainActivity : Activity() {
             onText = { full ->
                 runOnUiThread {
                     if (gen != generation || isFinishing) return@runOnUiThread
-                    if (liveTv == null) {
+                    if (liveBody == null) {
                         removeThinking(thinking)
                         beginLiveRow()
                     }
@@ -965,11 +984,12 @@ class MainActivity : Activity() {
 
     private fun beginLiveRow() {
         val (row, col) = assistantShell()
-        val tv = Ui.text(this, "", 16f, Ui.TEXT)
-        col.addView(tv)
+        val body = Ui.col(this)
+        body.layoutParams = Ui.matchWrap()
+        col.addView(body)
         messagesBox.addView(row)
         liveRow = row
-        liveTv = tv
+        liveBody = body
         liveCol = col
         handler.removeCallbacks(streamTick)
         handler.post(streamTick)
@@ -982,16 +1002,16 @@ class MainActivity : Activity() {
         val text = finalText?.takeIf { it.isNotBlank() }
             ?: streamText.toString().takeIf { it.isNotBlank() }
         val row = liveRow
-        val tv = liveTv
+        val body = liveBody
         val col = liveCol
         liveRow = null
-        liveTv = null
+        liveBody = null
         liveCol = null
         streamText.setLength(0)
         streamDirty = false
-        if (text != null && row != null && tv != null && col != null) {
-            tv.text = text
-            tv.setOnLongClickListener { copyText(text); true }
+        if (text != null && row != null && body != null && col != null) {
+            RichText.renderInto(body, text, final = true)
+            setAnswerLongPress(body, text)
             val m = Store.Msg("assistant", text)
             current.messages.add(m)
             persist()
@@ -1068,17 +1088,17 @@ class MainActivity : Activity() {
         handler.removeCallbacks(streamTick)
         thinkingRow?.let { removeThinking(it) }
         val row = liveRow
-        val tv = liveTv
+        val body = liveBody
         val col = liveCol
         liveRow = null
-        liveTv = null
+        liveBody = null
         liveCol = null
         val partial = streamText.toString()
         streamText.setLength(0)
         streamDirty = false
-        if (row != null && tv != null && col != null && partial.isNotBlank()) {
-            tv.text = partial
-            tv.setOnLongClickListener { copyText(partial); true }
+        if (row != null && body != null && col != null && partial.isNotBlank()) {
+            RichText.renderInto(body, partial, final = true)
+            setAnswerLongPress(body, partial)
             val m = Store.Msg("assistant", partial)
             current.messages.add(m)
             persist()
@@ -1099,7 +1119,7 @@ class MainActivity : Activity() {
         Speaker.stop()
         handler.removeCallbacks(streamTick)
         liveRow = null
-        liveTv = null
+        liveBody = null
         liveCol = null
         streamText.setLength(0)
         streamDirty = false
