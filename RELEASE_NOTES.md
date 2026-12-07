@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.7.0
+- Attach documents: send a text file or a PDF and ask about it in Yiddish — PDFs are read page by page (first 3 pages).
+- Reminders from chat: ask in plain words — "remind me tomorrow at 8" — and the reminder is set on your phone automatically.
+- Edit a message you typed: long-press it, choose Edit, fix the words, and the chat continues from there.
+- Continue button under the latest answer: when an answer stops short, tap Continue and it picks up right where it left off.
+
 ## 0.6.0
 - Answers now render beautifully — code appears in its own panel with a Copy button, bold and lists display properly, and you can watch the code take shape as it streams in.
 

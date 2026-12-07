@@ -3,25 +3,32 @@
 Yiddish AI is the Yiddish voice assistant: one chat screen with an
 English, LTR interface in the style of today's AI apps (the answers
 themselves are in Yiddish). Type a question, tap the mic button and
-speak, or attach a photo and ask about it — the app hears the Yiddish
-(Whisper), sees the photo (the vision model), thinks (the big free
-model on Workers AI) and answers in Yiddish. Answers stream in word
-by word and can be read aloud by the phone's own voice (Hebrew TTS —
-there is no Yiddish voice). Conversations are saved on the phone and
-reopen from the side drawer; every turn — typed, spoken or photo —
-sends the recent conversation history, so the AI remembers the chat.
+speak, or attach a photo or a document and ask about it — the app
+hears the Yiddish (Whisper), sees the photo (the vision model),
+reads documents (text directly; a PDF's first pages through the
+vision model), thinks (the big free model on Workers AI) and
+answers in Yiddish. Answers stream in word by word and can be read
+aloud by the phone's own voice (Hebrew TTS — there is no Yiddish
+voice). Conversations are saved on the phone and reopen from the
+side drawer; every turn — typed, spoken, photo or document — sends
+the recent conversation history, so the AI remembers the chat.
 Reminders live in the drawer too: pick a text and a time, and an
-AlarmManager alarm posts a notification on this phone. Built exactly
+AlarmManager alarm posts a notification on this phone — or just
+ask in the chat ("remind me tomorrow at 8") and the reminder is
+set from your words. Built exactly
 on the dispatch-app pattern (same Gradle setup, same self-update
 machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.6.0 (versionCode 6)
+- **version:** 0.7.0 (versionCode 7)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
   - `POST /api/chat` — JSON `{"message": "...", "history": [{"role": "user"|"assistant", "content": "..."}], "stream": true}` → plain `{"answer": "..."}`, or with `"stream": true` a `text/event-stream` of `data:` chunks (`choices[0].delta.content`, ends with `data: [DONE]`); the server also injects live weather (Monroe NY) and live news headlines when the question is about them (history optional; server keeps the last 10 turns)
   - `POST /api/listen` — raw m4a bytes → `{"heard": "...", "raw": "..."}` (the server's learning fixer corrects the raw Whisper output into "heard"; "raw" is what the hearer actually wrote — the app keeps it on the message so a wrong fix can be corrected; the app then answers via `/api/chat`, so voice turns carry history)
   - `POST /api/fix` — JSON `{"heard": "<the raw words>", "meant": "<the correct Yiddish>"}` → `{"ok": true}` (teaches the fixer one correction pair; long-press a voice message → "Fix what I said")
-  - `POST /api/see` — JSON `{"image": "<base64 jpeg>", "question": "...", "history": [...]}` → `{"seen": "...", "answer": "..."}` (the app downscales photos to max 1024px / JPEG 80 before sending; the server rejects very large images)
+  - `POST /api/see` — JSON `{"image": "<base64 jpeg>", "question": "...", "history": [...]}` → `{"seen": "...", "answer": "..."}` (the app downscales photos to max 1024px / JPEG 80 before sending; the server rejects very large images; for a PDF the app renders the first 3 pages the same way, keeps each page's "seen" text, and sends the combined text to /api/doc)
+  - `POST /api/doc` — JSON `{"text": "...", "question": "...", "history": [...]}` → `{"answer": "..."}` (document questions; the server caps text at 20,000 chars — longer fails with 413; text files are decoded as UTF-8 with a windows-1255 fallback)
+  - `POST /api/remind` — JSON `{"message": "..."}` → `{"reminder": {"text": "...", "at": "YYYY-MM-DDTHH:MM"} | null}` ("at" is America/New_York local time; the app calls it when a fresh chat message asks for a reminder, and creates the phone reminder itself)
+  - When the free daily neuron budget runs out, requests fail with an error body naming the daily allocation (`4006` / "daily free allocation") — Api spots it and the chat shows a plain "free daily limit is used up" line instead of the generic failure
   - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}` (still live for the demo page; the app no longer uses it)
 
 ## Layout
@@ -38,13 +45,14 @@ app/
   src/main/
     AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES + POST_NOTIFICATIONS + SCHEDULE_EXACT_ALARM; label = @string/app_name ("Yiddish AI", res/values/strings.xml — the ONE place the display name lives)
     java/com/yiddishai/app/
-      MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo turns, stop/regenerate, "Fix what I said" corrections
+      MainActivity.kt             the chat screen (English, LTR): drawer + history, bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo + document turns, stop/regenerate/continue, "Fix what I said" corrections, message editing, reminders-from-chat
       RichText.kt                 hand-rolled assistant-answer renderer: paragraphs, bold, inline code, lists, and fenced code panels with per-block Copy buttons (including live during streaming); also extracts the speakable non-code text
-      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see (HttpURLConnection, background thread, cancellable Handle)
-      Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo paths and the hearer's raw words, titles, current id) + the speak-auto setting
+      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see + /api/doc + /api/remind (HttpURLConnection, background thread, cancellable Handle); also detects the daily-allocation failure body
+      Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo/document paths + names and the hearer's raw words, titles, current id) + the speak-auto setting
       Recorder.kt                 MediaRecorder → AAC m4a, 16 kHz mono, 120 s cap, cacheDir
       Speaker.kt                  on-device TTS (Hebrew voice) for speaking answers; queued while the engine warms up, plain failure callback when no voice exists
       Photos.kt                   photo import: downscale to 1024px, EXIF rotation, JPEG 80 into files/photos/, thumbnails
+      Docs.kt                     document import: copy into files/docs/ (text capped at 2 MB), UTF-8/windows-1255 decode, PDF page rendering (first 3 pages, 1024px JPEGs) + page count
       Reminders.kt                reminder storage + AlarmManager scheduling (exact when allowed, else inexact) + the notification channel
       ReminderReceiver.kt         posts the reminder notification when an alarm fires
       RemindersActivity.kt        the Reminders screen (list, add form with date/time pickers, delete, notifications permission)
