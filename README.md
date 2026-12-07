@@ -1,13 +1,13 @@
-# די יידישע מוח — Android app
+# Yiddish AI — Android app
 
-The Yiddish AI voice assistant: one RTL chat screen. Type a question in
+Yiddish AI is the Yiddish voice assistant: one RTL chat screen. Type a question in
 Yiddish, or tap the big mic button and speak — the app hears the Yiddish
 (Whisper), thinks (the big free model on Workers AI) and answers in
 Yiddish. Built exactly on the dispatch-app pattern (same Gradle setup,
 same self-update machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.1.0 (versionCode 1)
+- **version:** 0.2.0 (versionCode 2)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
   - `POST /api/chat` — JSON `{"message": "..."}` → `{"answer": "..."}`
   - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}`
@@ -24,7 +24,7 @@ app/
   build.gradle.kts                namespace/applicationId com.yiddishai.app, signing from env
   keystore.p12                    LOCAL ONLY (gitignored) — CI fetches its own copy, see below
   src/main/
-    AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES
+    AndroidManifest.xml           INTERNET + RECORD_AUDIO + REQUEST_INSTALL_PACKAGES; label = @string/app_name ("Yiddish AI", res/values/strings.xml — the ONE place the display name lives)
     java/com/yiddishai/app/
       MainActivity.kt             the chat screen: bubbles, composer, big mic, record flow
       Api.kt                      /api/chat + /api/hear (HttpURLConnection, background thread)
@@ -33,9 +33,10 @@ app/
       Update.kt                   self-update check/download/install (dispatch pattern)
       UpdateActivity.kt           the updates screen (Yiddish, RTL)
     res/
-      drawable/                   mic/send/stop/update/check/chat icons + launcher foreground
-      mipmap-anydpi-v26/          adaptive launcher icon (speech bubble on accent green)
-      values/colors.xml           launcher background colour
+      drawable/                   mic/send/stop/update/check/chat icons + the brand mark (ic_launcher_foreground: white bubble + dots + spark; ic_launcher_background: layered-vector gradient)
+      mipmap-anydpi-v26/          adaptive launcher icon (brand mark on the gradient background)
+      values/colors.xml           launcher background colour (legacy; the adaptive icon uses the drawable above)
+      values/strings.xml          app_name = "Yiddish AI" — the display name lives here only
       xml/file_paths.xml          FileProvider paths (update APK in cache/updates)
 ```
 
