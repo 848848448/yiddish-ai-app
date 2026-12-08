@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.9.0
+- A fresh, polished design: a gradient brand header in the side menu, grouped cards on every screen, softer shadows, and a cleaner welcome screen.
+- Make it yours: pick a Theme (System, Light or Dark) and an answer text size (Small, Medium or Large) in Settings — they apply right away, no restart.
+- A full Settings screen: appearance, voice (including how fast answers are read aloud), exporting or clearing all your conversations, and About.
+- New Admin screen (in Settings): see that the server is online, how many corrections the voice fixer has learned and how many facts it remembers — and delete a learned correction that was taught wrong.
+
 ## 0.8.0
 - Memory: Yiddish AI now remembers facts about you across chats. Say "remember that…" in a chat and it keeps it; the new Memory screen in the side menu shows everything it remembers, lets you add facts yourself, and forgets any of them with one tap.
 - Organize your chats from the side menu: search your conversations, and long-press one to rename it, pin it to the top, share the whole conversation, or delete it.
