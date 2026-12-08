@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.10.0
+- New: our own Yiddish dictionary, in the side menu. Look up any Yiddish word and get its meaning, its English translation, an example sentence and similar words to explore.
+- Every word is looked up once and then kept on our server — the dictionary grows with every word, and words it already knows open instantly.
+- Word of the Day on the welcome screen: a new Yiddish word every day — tap the card to see its full entry in the dictionary.
+
 ## 0.9.0
 - A fresh, polished design: a gradient brand header in the side menu, grouped cards on every screen, softer shadows, and a cleaner welcome screen.
 - Make it yours: pick a Theme (System, Light or Dark) and an answer text size (Small, Medium or Large) in Settings — they apply right away, no restart.

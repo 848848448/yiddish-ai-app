@@ -20,12 +20,15 @@ owner live on the server and join every chat — say "remember
 that…" in a chat to add one, and the drawer's Memory screen lists,
 adds and forgets them. The drawer manages the chats too (search,
 rename, pin, share, delete), and the gallery can send up to three
-photos in one turn, answered together. Built exactly
+photos in one turn, answered together. The drawer also opens our
+own Yiddish dictionary: words live on the server, each one asked
+of the brain once and then served from the collection forever —
+and the welcome screen shows one of them as the Word of the Day. Built exactly
 on the dispatch-app pattern (same Gradle setup, same self-update
 machinery, same release flow).
 
 - **applicationId:** `com.yiddishai.app`
-- **version:** 0.9.0 (versionCode 9)
+- **version:** 0.10.0 (versionCode 10)
 - **Backend (live):** `https://yiddish-ai.yiddish-ai.workers.dev`
   - `POST /api/chat` — JSON `{"message": "...", "history": [{"role": "user"|"assistant", "content": "..."}], "stream": true}` → plain `{"answer": "..."}`, or with `"stream": true` a `text/event-stream` of `data:` chunks (`choices[0].delta.content`, ends with `data: [DONE]`); the server also injects live weather (Monroe NY) and live news headlines when the question is about them (history optional; server keeps the last 10 turns)
   - `POST /api/listen` — raw m4a bytes → `{"heard": "...", "raw": "..."}` (the server's learning fixer corrects the raw Whisper output into "heard"; "raw" is what the hearer actually wrote — the app keeps it on the message so a wrong fix can be corrected; the app then answers via `/api/chat`, so voice turns carry history)
@@ -36,6 +39,7 @@ machinery, same release flow).
   - `GET /api/memory` → `{"facts": [{"id": ..., "fact": "..."}]}` (newest first); `POST /api/memory` — JSON `{"fact": "..."}` → `{"ok": true, "id": ...}`; `POST /api/memory/delete` — JSON `{"id": ...}` → `{"ok": true}` (the cross-chat memory: facts the server keeps about the owner and brings into every conversation; the drawer's Memory screen lists/adds/deletes them)
   - `POST /api/remember` — JSON `{"message": "..."}` → `{"fact": "..." | null}` (extracts one clean fact from a "remember that…" chat message; the app then saves it via `POST /api/memory` and toasts "I'll remember that")
   - `GET /api/stats` → `{"fixes": N, "memory": M}`; `GET /api/fixes` → `{"fixes": [{"id": ..., "heard": "...", "meant": "...", "hits": N}]}` (most-used first); `POST /api/fixes/delete` — JSON `{"id": ...}` → `{"ok": true}` (the Admin screen's server view: plain database reads, no AI, so they answer even when the daily brain budget is used up)
+  - `GET /api/word?w=<word>` → `{"entry": {"word": "...", "meaning": "...", "english": "...", "example": "...", "similar": [...]}, "saved": true|false}` (our own Yiddish dictionary, kept on the server: a word is asked of the brain once, then served from the collection forever — a first lookup of a new word can still hit the daily budget, a known word never does); `GET /api/words` → `{"words": [{"word": "...", "english": "..."}]}` (newest first — everything the collection holds); `GET /api/wordoftheday` → `{"entry": {...}}` (one word per day for the welcome screen's card; fails quietly until the day's word is generated)
   - When the free daily neuron budget runs out, requests fail with an error body naming the daily allocation (`4006` / "daily free allocation") — Api spots it and the chat shows a plain "free daily limit is used up" line instead of the generic failure
   - `POST /api/hear` — raw m4a bytes → `{"heard": "...", "answer": "..."}` (still live for the demo page; the app no longer uses it)
 
@@ -55,7 +59,7 @@ app/
     java/com/yiddishai/app/
       MainActivity.kt             the chat screen (English, LTR): drawer + history (search, rename, pin, share, delete), bubbles, composer pill (attach/mic/send/stop), streaming answers, speak buttons, photo (up to 3 from the gallery) + document turns, stop/regenerate/continue, "Fix what I said" corrections, message editing, reminders-from-chat, memory-from-chat
       RichText.kt                 hand-rolled assistant-answer renderer: paragraphs, bold, inline code, lists, and fenced code panels with per-block Copy buttons (including live during streaming); also extracts the speakable non-code text
-      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see + /api/doc + /api/remind + memory (/api/memory list/add/delete, /api/remember) + admin (/api/stats, /api/fixes list/delete) (HttpURLConnection, background thread, cancellable Handle); also detects the daily-allocation failure body
+      Api.kt                      /api/chat (plain + SSE streaming with plain-retry fallback) + /api/listen (heard + raw) + /api/fix + /api/see + /api/doc + /api/remind + memory (/api/memory list/add/delete, /api/remember) + admin (/api/stats, /api/fixes list/delete) + dictionary (/api/word lookup, /api/words list, /api/wordoftheday) (HttpURLConnection, background thread, cancellable Handle); also detects the daily-allocation failure body
       Theme.kt                    the appearance resolver: the owner's theme (system/light/dark) and answer text size preferences from Store, turned into Ui's palette + text scale
       Store.kt                    local conversation storage (SharedPreferences JSON: chats incl. photo paths — single or multi — document paths + names, the hearer's raw words, titles incl. owner-renamed custom titles, pins, current id) + the speak-auto setting
       Recorder.kt                 MediaRecorder → AAC m4a, 16 kHz mono, 120 s cap, cacheDir
@@ -66,13 +70,14 @@ app/
       ReminderReceiver.kt         posts the reminder notification when an alarm fires
       RemindersActivity.kt        the Reminders screen (list, add form with date/time pickers, delete, notifications permission)
       MemoryActivity.kt           the Memory screen (the server-kept facts about the owner: list newest-first, add verbatim, delete)
+      DictionaryActivity.kt       the Dictionary screen (our own server-kept Yiddish dictionary: look a word up — meaning, English, example, similar-word chips — and browse everything collected so far; opens pre-filled from the Word of the Day card)
       Ui.kt                       design system v3 (framework views, ChatGPT-style flat look, grouped cards + settings rows; light/dark + answer text scale resolved from the owner's theme/size preferences via Theme.kt)
       Update.kt                   self-update check/download/install (dispatch pattern)
       UpdateActivity.kt           the updates screen (English; one stage container, whole-content state swaps)
       SettingsActivity.kt         the full Settings screen (grouped cards: Appearance — theme + answer text size; Voice — speak-answers-automatically + speech speed; Data — export / clear all conversations; Admin door; About — version + check for updates)
       AdminActivity.kt            the Admin screen (server status + counts from /api/stats, the learning fixer's correction pairs from /api/fixes with delete — plain database reads, no AI, so it works even when the daily brain budget is used up)
     res/
-      drawable/                   mic/send/stop/update/check/chat/menu/new-chat/copy/share/refresh/settings/arrow-up/attach/speaker/alarm/bell/delete/doc/pin/memory/theme/text-size/admin icons + the brand mark (ic_launcher_foreground: white bubble + dots + spark; ic_launcher_background: layered-vector gradient)
+      drawable/                   mic/send/stop/update/check/chat/menu/new-chat/copy/share/refresh/settings/arrow-up/attach/speaker/alarm/bell/delete/doc/pin/memory/book/theme/text-size/admin icons + the brand mark (ic_launcher_foreground: white bubble + dots + spark; ic_launcher_background: layered-vector gradient)
       mipmap-anydpi-v26/          adaptive launcher icon (brand mark on the gradient background)
       values/colors.xml           launcher background colour (legacy; the adaptive icon uses the drawable above)
       values/strings.xml          app_name = "Yiddish AI" — the display name lives here only
