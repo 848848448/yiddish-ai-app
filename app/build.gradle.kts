@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.yiddishai.app"
     compileSdk = 34
-    defaultConfig { applicationId = "com.yiddishai.app"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "0.8.0" }
+    defaultConfig { applicationId = "com.yiddishai.app"; minSdk = 26; targetSdk = 34; versionCode = 9; versionName = "0.9.0" }
     signingConfigs { create("release") { storeFile = file("keystore.p12"); storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""; keyAlias = "yiddishai"; keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD") ?: "" } }
     buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("release") } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
