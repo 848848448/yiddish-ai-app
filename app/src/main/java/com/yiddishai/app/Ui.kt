@@ -1,7 +1,6 @@
 package com.yiddishai.app
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -25,17 +24,23 @@ import androidx.core.content.ContextCompat
  * no heavy shadows, generous whitespace, assistant answers as plain
  * text with a small brand mark, the user's words in a light gray
  * rounded bubble on the right, and one floating composer pill.
- * The interface is English, LTR. The palette follows the system night
- * mode; call [init] before building any UI.
+ * The interface is English, LTR. The palette follows the owner's
+ * theme choice (see [Theme]: system / light / dark) and the answer
+ * text scale follows his size choice; call [init] before building
+ * any UI — every Activity does, in onCreate.
  */
 object Ui {
     // ---- palette (resolved after init) ----
     var dark: Boolean = false
         private set
 
+    /** The answer/user text scale from the size preference (0.9 / 1.0 / 1.12). */
+    var textScale: Float = 1.0f
+        private set
+
     fun init(ctx: Context) {
-        val mode = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        dark = mode == Configuration.UI_MODE_NIGHT_YES
+        dark = Theme.isDark(ctx)
+        textScale = Theme.textScale(ctx)
     }
 
     val ACCENT = Color.rgb(0, 168, 132)        // #00A884 — brand green (check mark, links)
@@ -126,6 +131,30 @@ object Ui {
         return f
     }
 
+    /**
+     * The app mark in a soft gradient CIRCLE — the empty state's
+     * larger welcome mark: the brand gradient as an oval, the white
+     * speech-bubble glyph centred in it, a whisper of shadow under.
+     */
+    fun brandCircle(ctx: Context, sizeDp: Int): FrameLayout {
+        val f = FrameLayout(ctx)
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColors(intArrayOf(BRAND_GRAD_TOP, BRAND_GRAD_BOT))
+        g.orientation = GradientDrawable.Orientation.TL_BR
+        f.background = g
+        val iv = ImageView(ctx)
+        iv.setImageResource(R.drawable.ic_launcher_foreground)
+        val pad = dp(ctx, sizeDp * 22 / 100)
+        iv.setPadding(pad, pad, pad, pad)
+        iv.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        f.addView(iv)
+        f.layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        elev(ctx, f, 2)
+        return f
+    }
+
     // ---- text ----
     fun text(ctx: Context, s: String, sizeSp: Float = 16f, color: Int = TEXT, bold: Boolean = false): TextView {
         val t = TextView(ctx)
@@ -185,6 +214,84 @@ object Ui {
         return c
     }
 
+    /**
+     * A grouped-rows card: the Settings / Memory / Reminders / Admin
+     * screens share this one — a rounded bordered surface whose rows
+     * (see [settingsRow]) pad themselves, separated by [rowDivider].
+     */
+    fun listCard(ctx: Context): LinearLayout {
+        val c = col(ctx)
+        c.background = rounded(ctx, SURFACE, 16, STROKE)
+        c.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6))
+        c.layoutParams = matchWrap(0, dp(ctx, 10))
+        return c
+    }
+
+    /** The small muted group heading above a [listCard] / [card]. */
+    fun sectionTitle(ctx: Context, s: String): TextView {
+        val t = text(ctx, s, 13f, MUTED, true)
+        t.setPadding(dp(ctx, 4), 0, dp(ctx, 4), 0)
+        return t
+    }
+
+    /** The hairline between two rows of a [listCard], indented to where the rows' text starts (66 past an icon tile, 16 for plain rows). */
+    fun rowDivider(ctx: Context, insetDp: Int = 66): View {
+        val v = hairline(ctx)
+        v.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+            .apply { setMargins(dp(ctx, insetDp), 0, 0, 0) }
+        return v
+    }
+
+    /** A settings row's leading icon: the glyph in a soft rounded tile. */
+    fun iconTile(ctx: Context, res: Int, color: Int = ACCENT): FrameLayout {
+        val f = FrameLayout(ctx)
+        f.background = rounded(ctx, PILL, 10)
+        val iv = icon(ctx, res, color, 21)
+        iv.layoutParams = FrameLayout.LayoutParams(dp(ctx, 21), dp(ctx, 21), Gravity.CENTER)
+        f.addView(iv)
+        f.layoutParams = LinearLayout.LayoutParams(dp(ctx, 38), dp(ctx, 38))
+        return f
+    }
+
+    /**
+     * One row of a grouped card: leading icon tile, a title with an
+     * optional subtitle under it, an optional trailing value, and a
+     * quiet chevron when the row is tappable. A null [onClick] makes
+     * a plain display row (a count, the version).
+     */
+    fun settingsRow(
+        ctx: Context,
+        iconRes: Int,
+        title: String,
+        subtitle: String? = null,
+        value: String? = null,
+        iconColor: Int = ACCENT,
+        titleColor: Int = TEXT,
+        onClick: (() -> Unit)? = null
+    ): LinearLayout {
+        val r = row(ctx)
+        r.setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 11))
+        r.layoutParams = matchWrap()
+        r.addView(iconTile(ctx, iconRes, iconColor))
+        val texts = col(ctx)
+        texts.setPadding(dp(ctx, 14), 0, 0, 0)
+        texts.addView(text(ctx, title, 15.5f, titleColor))
+        if (subtitle != null) texts.addView(muted(ctx, subtitle, 12.5f))
+        r.addView(texts, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
+        if (value != null) {
+            val v = text(ctx, value, 14f, MUTED)
+            r.addView(v)
+        }
+        if (onClick != null) {
+            val chev = text(ctx, "›", 22f, MUTED)
+            chev.setPadding(dp(ctx, 8), 0, 0, 0)
+            r.addView(chev)
+            r.isClickable = true
+            r.setOnClickListener { onClick() }
+        }
+        return r
+    }
+
     // ---- controls ----
     fun button(ctx: Context, label: String, bg: Int = SEND_BG, fg: Int = SEND_FG, onClick: () -> Unit): Button {
         val b = Button(ctx)
@@ -206,11 +313,11 @@ object Ui {
         return b
     }
 
-    /** A tappable suggestion pill for the empty state. */
+    /** A tappable suggestion card for the empty state — soft, bordered, rounded. */
     fun chip(ctx: Context, label: String, onClick: () -> Unit): TextView {
         val t = text(ctx, label, 14.5f, TEXT)
-        t.background = rounded(ctx, SURFACE, 20, STROKE)
-        t.setPadding(dp(ctx, 16), dp(ctx, 11), dp(ctx, 16), dp(ctx, 11))
+        t.background = rounded(ctx, SURFACE, 22, STROKE)
+        t.setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12))
         t.gravity = Gravity.CENTER
         t.maxWidth = (ctx.resources.displayMetrics.widthPixels * 0.88).toInt()
         t.setOnClickListener { onClick() }

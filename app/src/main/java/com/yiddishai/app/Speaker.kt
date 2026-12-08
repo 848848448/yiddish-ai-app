@@ -30,6 +30,9 @@ object Speaker {
     private var pending: Pair<String, String>? = null   // utterance id -> cleaned text
     private var currentId: String? = null
 
+    /** The spoken-answer speed (Settings → Speech speed); mirrored from [Store] at [init]. */
+    private var rate: Float = 1.0f
+
     /** An utterance finished / errored / was stopped. Fires off the UI thread. */
     var onFinished: ((String) -> Unit)? = null
 
@@ -37,6 +40,7 @@ object Speaker {
     var onUnavailable: (() -> Unit)? = null
 
     fun init(ctx: Context) {
+        rate = Store.speechRate(ctx)
         if (tts != null || failed) return
         try {
             tts = TextToSpeech(ctx.applicationContext) { status ->
@@ -57,6 +61,7 @@ object Speaker {
             override fun onError(utteranceId: String?, errorCode: Int) { finish(utteranceId) }
         })
         if (!pickLanguage(engine)) { markFailed(); return }
+        try { engine.setSpeechRate(rate) } catch (e: Exception) { /* the default speed will do */ }
         ready = true
         val p = pending
         pending = null
@@ -85,6 +90,19 @@ object Speaker {
         failed = true
         pending = null
         onUnavailable?.invoke()
+    }
+
+    /**
+     * Set the spoken-answer speed (0.85 slow / 1.0 normal / 1.15
+     * fast). Applies to the live engine at once when it is ready;
+     * otherwise the next engine start picks it up. The caller
+     * persists the choice in [Store].
+     */
+    fun setSpeechRate(r: Float) {
+        rate = r
+        if (ready) {
+            try { tts?.setSpeechRate(r) } catch (e: Exception) { /* the current speed stands */ }
+        }
     }
 
     /** Markdown asterisks (and stray backticks) read terribly aloud — strip them. */

@@ -29,7 +29,9 @@ import android.widget.Toast
  *
  * This class knows nothing about conversations or networking. Its
  * only side effect is the code panel's Copy button, which copies
- * exactly that block's code and says "Code copied".
+ * exactly that block's code and says "Code copied". Body, list and
+ * code sizes all follow the owner's text-size preference through
+ * [Ui.textScale].
  */
 object RichText {
 
@@ -148,7 +150,7 @@ object RichText {
 
         fun flushParagraph() {
             if (paragraph.isEmpty()) return
-            val tv = Ui.text(ctx, "", 16f, Ui.TEXT)
+            val tv = Ui.text(ctx, "", 16f * Ui.textScale, Ui.TEXT)
             tv.text = styled(paragraph.joinToString(" "))
             tv.layoutParams = Ui.matchWrap()
             col.addView(tv)
@@ -180,14 +182,14 @@ object RichText {
 
         val number = match.groupValues[2]
         val markerText = if (number.isNotEmpty()) "$number." else "•"
-        val marker = Ui.text(ctx, markerText, 16f, Ui.TEXT)
+        val marker = Ui.text(ctx, markerText, 16f * Ui.textScale, Ui.TEXT)
         marker.layoutParams = LinearLayout.LayoutParams(
             Ui.dp(ctx, if (number.isNotEmpty()) 32 else 22),
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
         row.addView(marker)
 
-        val content = Ui.text(ctx, "", 16f, Ui.TEXT)
+        val content = Ui.text(ctx, "", 16f * Ui.textScale, Ui.TEXT)
         content.text = styled(match.groupValues[3].trim())
         row.addView(content, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
         return row
@@ -268,7 +270,7 @@ object RichText {
 
         val tv = TextView(ctx)
         tv.typeface = Typeface.MONOSPACE
-        tv.textSize = 13.5f
+        tv.textSize = 13.5f * Ui.textScale
         tv.setTextColor(Ui.CODE_TEXT)
         tv.setLineSpacing(0f, 1.3f)
         tv.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 12), Ui.dp(ctx, 14), Ui.dp(ctx, 12))

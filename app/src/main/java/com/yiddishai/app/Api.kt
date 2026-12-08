@@ -42,6 +42,13 @@ import kotlin.concurrent.thread
  *    and brings into every conversation.
  *  - POST /api/remember {message} -> {fact: string|null} — extracts
  *    one clean fact from a "געדענק אַז…" sentence, for [memoryAdd].
+ *  - GET  /api/stats -> {fixes, memory} and GET /api/fixes ->
+ *    {fixes: [{id, heard, meant, hits}]}; POST /api/fixes/delete
+ *    {id} -> {ok} — the Admin screen's view of the server: how much
+ *    the learning fixer and the memory hold, and the correction
+ *    pairs themselves. These are plain database reads on the
+ *    server (no AI), so they answer even when the daily brain
+ *    budget is used up.
  *
  * The backend runs on a free daily neuron budget. When it runs out,
  * requests fail with a body naming the daily allocation (error 4006
@@ -520,6 +527,96 @@ object Api {
                 }
             } catch (e: Exception) { fact = null }
             cb(fact)
+        }
+    }
+
+    /** The Admin screen's server counts: learned correction pairs and remembered facts. */
+    class Stats(val fixes: Int, val memory: Int)
+
+    /**
+     * The server at a glance: GET /api/stats -> {fixes, memory}.
+     * A plain database read on the server — no AI involved, so it
+     * answers even when the daily brain budget is used up. cb(null)
+     * on any failure. Fire-and-forget: no Handle, like [memoryList].
+     */
+    fun stats(cb: (Stats?) -> Unit) {
+        thread {
+            var out: Stats? = null
+            try {
+                val c = URL(BASE + "/api/stats").openConnection() as HttpURLConnection
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                if (c.responseCode in 200..299) {
+                    val j = JSONObject(c.inputStream.bufferedReader().readText())
+                    out = Stats(j.optInt("fixes", 0), j.optInt("memory", 0))
+                }
+            } catch (e: Exception) { out = null }
+            cb(out)
+        }
+    }
+
+    /** One learned correction pair. [id] is the server's own id, kept in whatever shape it arrived (number or string) so a delete can hand it straight back. */
+    class FixPair(val id: Any, val heard: String, val meant: String, val hits: Int)
+
+    /**
+     * The fixer's learned corrections: GET /api/fixes ->
+     * {fixes: [{id, heard, meant, hits}]}, handed back in the
+     * server's order (most-used first). cb(null) on any failure.
+     * Fire-and-forget: no Handle, like [memoryList].
+     */
+    fun fixesList(cb: (List<FixPair>?) -> Unit) {
+        thread {
+            var out: List<FixPair>? = null
+            try {
+                val c = URL(BASE + "/api/fixes").openConnection() as HttpURLConnection
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                if (c.responseCode in 200..299) {
+                    val arr = JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("fixes")
+                    val list = mutableListOf<FixPair>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val heard = o.optString("heard", "")
+                            val meant = o.optString("meant", "")
+                            if (heard.isBlank() && meant.isBlank()) continue
+                            val id: Any = if (o.isNull("id")) "" else (o.opt("id") ?: "")
+                            list.add(FixPair(id, heard, meant, o.optInt("hits", 0)))
+                        }
+                    }
+                    out = list
+                }
+            } catch (e: Exception) { out = null }
+            cb(out)
+        }
+    }
+
+    /**
+     * Forget one learned correction: POST /api/fixes/delete {id}
+     * -> {ok}. The id goes back in the same shape it arrived in
+     * (see [FixPair]). cb(true) on the same terms as [memoryAdd].
+     * Fire-and-forget.
+     */
+    fun fixesDelete(id: Any, cb: (Boolean) -> Unit) {
+        thread {
+            var ok = false
+            try {
+                val c = URL(BASE + "/api/fixes/delete").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.doOutput = true
+                val body = JSONObject().put("id", id).toString()
+                c.outputStream.write(body.toByteArray(Charsets.UTF_8))
+                if (c.responseCode in 200..299) {
+                    val text = c.inputStream.bufferedReader().readText()
+                    ok = try {
+                        val j = JSONObject(text)
+                        if (j.has("ok")) j.optBoolean("ok", false) else true
+                    } catch (e: Exception) { true }
+                }
+            } catch (e: Exception) { ok = false }
+            cb(ok)
         }
     }
 }

@@ -49,7 +49,7 @@ class RemindersActivity : Activity() {
         val sc = ScrollView(this)
         sc.setBackgroundColor(Ui.BG)
         val col = Ui.col(this)
-        col.setPadding(Ui.dp(this, 22), Ui.dp(this, 26), Ui.dp(this, 22), Ui.dp(this, 22))
+        col.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 20))
         sc.addView(col)
         setContentView(sc)
 
@@ -143,11 +143,13 @@ class RemindersActivity : Activity() {
             return
         }
         val now = System.currentTimeMillis()
-        for (r in list) {
+        // The reminders as ONE grouped card, a hairline between them.
+        val card = Ui.listCard(this)
+        list.forEachIndexed { i, r ->
+            if (i > 0) card.addView(Ui.rowDivider(this, 16))
             val row = Ui.row(this)
-            row.background = Ui.rounded(this, Ui.SURFACE, 14, Ui.STROKE)
-            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 6), Ui.dp(this, 11))
-            row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 11), Ui.dp(this, 6), Ui.dp(this, 11))
+            row.layoutParams = Ui.matchWrap()
             val texts = Ui.col(this)
             texts.addView(Ui.text(this, r.text, 15.5f, Ui.TEXT))
             val passed = r.at <= now
@@ -160,8 +162,9 @@ class RemindersActivity : Activity() {
             }
             del.contentDescription = "Delete reminder"
             row.addView(del)
-            listBox.addView(row)
+            card.addView(row)
         }
+        listBox.addView(card)
     }
 
     private fun maybeAskNotifications() {

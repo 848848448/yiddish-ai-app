@@ -69,7 +69,10 @@ import kotlin.concurrent.thread
  * with their own Copy buttons, including while an answer is
  * streaming. Errors surface as one short clean line — never raw
  * error text; when the backend's free daily budget is used up,
- * that line says so plainly instead.
+ * that line says so plainly instead. The look itself is the
+ * owner's: the theme and answer text size he picks in Settings
+ * (see [Theme]) re-resolve here on resume, so they apply without
+ * an app restart.
  */
 class MainActivity : Activity() {
 
@@ -192,6 +195,17 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Appearance may have changed in Settings (theme, text
+        // size): if the freshly resolved look differs from the one
+        // this screen was built with, re-resolve and rebuild, so
+        // the choice applies without an app restart.
+        if (Theme.isDark(this) != Ui.dark || Theme.textScale(this) != Ui.textScale) {
+            Ui.init(this)
+            buildUi()
+            renderConversation()
+            refreshDrawerList()
+            refreshComposer()
+        }
         // Settings may have cleared all conversations behind our back.
         if (Store.dataGen(this) != storeGen) {
             storeGen = Store.dataGen(this)
@@ -254,7 +268,7 @@ class MainActivity : Activity() {
         scroll.setBackgroundColor(Ui.BG)
         scroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         messagesBox = Ui.col(this)
-        messagesBox.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 12))
+        messagesBox.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 16))
         scroll.addView(messagesBox)
         main.addView(scroll)
 
@@ -286,6 +300,7 @@ class MainActivity : Activity() {
         val pill = Ui.row(this)
         pill.gravity = Gravity.BOTTOM
         pill.background = Ui.rounded(this, Ui.PILL, 26)
+        Ui.elev(this, pill, 3)   // a soft shadow lifts the pill off the background
         pill.setPadding(Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6))
         pill.layoutParams = Ui.matchWrap()
         zone.addView(pill)
@@ -360,18 +375,34 @@ class MainActivity : Activity() {
         drawer.setBackgroundColor(Ui.DRAWER_BG)
         val dw = minOf(Ui.dp(this, 300), (resources.displayMetrics.widthPixels * 0.85).toInt())
         drawer.layoutParams = FrameLayout.LayoutParams(dw, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START)
-        drawer.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 10))
+        drawer.setPadding(0, 0, 0, Ui.dp(this, 10))
 
-        val dh = Ui.row(this)
-        dh.setPadding(Ui.dp(this, 16), Ui.dp(this, 2), Ui.dp(this, 16), Ui.dp(this, 12))
-        dh.addView(Ui.brandBadge(this, 32))
-        val dt = Ui.text(this, getString(R.string.app_name), 16.5f, Ui.TEXT, true)
-        dt.setPadding(Ui.dp(this, 10), 0, 0, 0)
-        dh.addView(dt)
+        // ---- brand header: the deep-green gradient, the mark in a
+        // soft white circle, the name and a one-line promise ----
+        val dh = Ui.col(this)
+        dh.background = Ui.brandGradient(this, 0)
+        dh.setPadding(Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 16))
+        val dhRow = Ui.row(this)
+        val dhBadge = FrameLayout(this)
+        dhBadge.background = Ui.circle(Color.argb(51, 255, 255, 255))
+        val dhIcon = ImageView(this)
+        dhIcon.setImageResource(R.drawable.ic_launcher_foreground)
+        val dhPad = Ui.dp(this, 7)
+        dhIcon.setPadding(dhPad, dhPad, dhPad, dhPad)
+        dhIcon.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        dhBadge.addView(dhIcon)
+        dhRow.addView(dhBadge, LinearLayout.LayoutParams(Ui.dp(this, 42), Ui.dp(this, 42)))
+        val dhTexts = Ui.col(this)
+        dhTexts.setPadding(Ui.dp(this, 12), 0, 0, 0)
+        dhTexts.addView(Ui.text(this, getString(R.string.app_name), 17.5f, Color.WHITE, true))
+        dhTexts.addView(Ui.text(this, "Ask anything — answers in Yiddish", 12.5f, Color.argb(215, 255, 255, 255)))
+        dhRow.addView(dhTexts)
+        dh.addView(dhRow)
         drawer.addView(dh)
 
         val ncWrap = Ui.col(this)
-        ncWrap.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
+        ncWrap.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 8))
         val nc = Ui.row(this)
         nc.background = Ui.rounded(this, Ui.PILL, 12)
         nc.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11))
@@ -431,6 +462,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, MemoryActivity::class.java))
         }
         drawer.addView(mm)
+        drawer.addView(drawerDivider())
 
         val rm = Ui.row(this)
         rm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
@@ -444,6 +476,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, RemindersActivity::class.java))
         }
         drawer.addView(rm)
+        drawer.addView(drawerDivider())
 
         val st = Ui.row(this)
         st.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
@@ -461,6 +494,14 @@ class MainActivity : Activity() {
         drawer.visibility = View.INVISIBLE
         root.addView(drawer)
         drawer.post { if (!drawerOpen) drawer.translationX = -drawer.width.toFloat() }
+    }
+
+    /** A hairline between the drawer's pinned rows, indented to where the rows' text starts. */
+    private fun drawerDivider(): LinearLayout {
+        val wrap = Ui.col(this)
+        wrap.setPadding(Ui.dp(this, 47), Ui.dp(this, 2), Ui.dp(this, 16), Ui.dp(this, 2))
+        wrap.addView(Ui.hairline(this))
+        return wrap
     }
 
     private fun openDrawer() {
@@ -704,9 +745,9 @@ class MainActivity : Activity() {
         box.gravity = Gravity.CENTER_HORIZONTAL
         box.setPadding(Ui.dp(this, 16), Ui.dp(this, 36), Ui.dp(this, 16), 0)
         box.layoutParams = Ui.matchWrap()
-        box.addView(Ui.brandBadge(this, 72))
+        box.addView(Ui.brandCircle(this, 88))
         box.addView(Ui.spacer(this, 20))
-        val head = Ui.text(this, "What can I help with?", 22f, Ui.TEXT, true)
+        val head = Ui.text(this, "What can I help with?", 24f, Ui.TEXT, true)
         head.gravity = Gravity.CENTER
         box.addView(head)
         val sub = Ui.muted(this, "Type a question, tap the mic and speak, or attach a photo or a document. I answer in Yiddish.", 14f)
@@ -733,9 +774,10 @@ class MainActivity : Activity() {
         if (msg.photo != null) return buildPhotoUserRow(msg)
         if (msg.doc != null) return buildDocUserRow(msg)
         val row = Ui.row(this)
-        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
-        val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
+        val tv = Ui.text(this, msg.text, 16f * Ui.textScale, Ui.USER_TEXT)
         tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+        Ui.elev(this, tv, 1)   // a very subtle shadow under the bubble
         tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
         tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
         tv.setOnLongClickListener { onUserLongPress(msg); true }
@@ -771,7 +813,7 @@ class MainActivity : Activity() {
     private fun buildPhotoUserRow(msg: Store.Msg): View {
         val paths = msg.photoPaths()
         val row = Ui.row(this)
-        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
         val col = Ui.col(this)
         col.gravity = Gravity.END
         if (paths.size > 1) {
@@ -800,8 +842,9 @@ class MainActivity : Activity() {
             }
         }
         if (msg.text.isNotBlank()) {
-            val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+            val tv = Ui.text(this, msg.text, 16f * Ui.textScale, Ui.USER_TEXT)
             tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+            Ui.elev(this, tv, 1)   // a very subtle shadow under the bubble
             tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
             tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
             tv.setOnLongClickListener { onUserLongPress(msg); true }
@@ -824,7 +867,7 @@ class MainActivity : Activity() {
     /** A document turn: a file chip (icon + name + kind line) with the typed question under it — the photo row's layout. */
     private fun buildDocUserRow(msg: Store.Msg): View {
         val row = Ui.row(this)
-        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 5))
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
         val col = Ui.col(this)
         col.gravity = Gravity.END
         val chip = Ui.row(this)
@@ -842,8 +885,9 @@ class MainActivity : Activity() {
         chip.addView(texts)
         col.addView(chip)
         if (msg.text.isNotBlank()) {
-            val tv = Ui.text(this, msg.text, 16f, Ui.USER_TEXT)
+            val tv = Ui.text(this, msg.text, 16f * Ui.textScale, Ui.USER_TEXT)
             tv.background = Ui.bubbleShape(this, Ui.USER_BUBBLE, true)
+            Ui.elev(this, tv, 1)   // a very subtle shadow under the bubble
             tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
             tv.maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
             tv.setOnLongClickListener { onUserLongPress(msg); true }
@@ -888,7 +932,7 @@ class MainActivity : Activity() {
     private fun assistantShell(): Pair<LinearLayout, LinearLayout> {
         val row = Ui.row(this)
         row.gravity = Gravity.TOP
-        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 9))
+        row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
         row.addView(Ui.brandBadge(this, 26))
         val col = Ui.col(this)
         col.setPadding(Ui.dp(this, 10), Ui.dp(this, 1), 0, 0)

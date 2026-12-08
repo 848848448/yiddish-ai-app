@@ -153,12 +153,36 @@ object Store {
 
     // ---- settings (same prefs file, separate keys) ----
     private const val KEY_SPEAK_AUTO = "speak_auto"
+    private const val KEY_THEME = "theme"
+    private const val KEY_TEXT_SIZE = "text_size"
+    private const val KEY_SPEECH_RATE = "speech_rate"
 
     /** Settings toggle: read each new answer aloud as it lands. Default OFF. */
     fun speakAuto(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SPEAK_AUTO, false)
 
     fun setSpeakAuto(ctx: Context, v: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_SPEAK_AUTO, v).apply()
+    }
+
+    /** Appearance: the theme choice — [Theme.SYSTEM] / [Theme.LIGHT] / [Theme.DARK]. Default SYSTEM. */
+    fun themePref(ctx: Context): String = prefs(ctx).getString(KEY_THEME, Theme.SYSTEM) ?: Theme.SYSTEM
+
+    fun setThemePref(ctx: Context, v: String) {
+        prefs(ctx).edit().putString(KEY_THEME, v).apply()
+    }
+
+    /** Appearance: the answer text size — [Theme.SMALL] / [Theme.MEDIUM] / [Theme.LARGE]. Default MEDIUM. */
+    fun textSizePref(ctx: Context): String = prefs(ctx).getString(KEY_TEXT_SIZE, Theme.MEDIUM) ?: Theme.MEDIUM
+
+    fun setTextSizePref(ctx: Context, v: String) {
+        prefs(ctx).edit().putString(KEY_TEXT_SIZE, v).apply()
+    }
+
+    /** Voice: the spoken-answer speed multiplier (0.85 / 1.0 / 1.15). Default 1.0 (normal). */
+    fun speechRate(ctx: Context): Float = prefs(ctx).getFloat(KEY_SPEECH_RATE, 1.0f)
+
+    fun setSpeechRate(ctx: Context, v: Float) {
+        prefs(ctx).edit().putFloat(KEY_SPEECH_RATE, v).apply()
     }
 
     fun clearAll(ctx: Context) {

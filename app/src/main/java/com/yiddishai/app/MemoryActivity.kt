@@ -14,11 +14,11 @@ import android.widget.Toast
  * AI remembers about the owner across chats. The facts live on the
  * server (see [Api.memoryList] / [Api.memoryAdd] /
  * [Api.memoryDelete]) — this screen is only list + add form: an
- * add row at the top (type a fact, tap Add — it is saved verbatim),
- * then the facts, newest first, each with a delete button. The
- * chat itself can add facts too ("געדענק אַז…" — MainActivity sends
- * those through /api/remember first); they show up here on the
- * next open or refresh.
+ * add card at the top (type a fact, tap Add — it is saved
+ * verbatim), then the facts in one grouped card, newest first,
+ * each with a delete button. The chat itself can add facts too
+ * ("געדענק אַז…" — MainActivity sends those through /api/remember
+ * first); they show up here on the next open or refresh.
  */
 class MemoryActivity : Activity() {
 
@@ -36,7 +36,7 @@ class MemoryActivity : Activity() {
         val sc = ScrollView(this)
         sc.setBackgroundColor(Ui.BG)
         val col = Ui.col(this)
-        col.setPadding(Ui.dp(this, 22), Ui.dp(this, 26), Ui.dp(this, 22), Ui.dp(this, 22))
+        col.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 20))
         sc.addView(col)
         setContentView(sc)
 
@@ -80,8 +80,11 @@ class MemoryActivity : Activity() {
             }
         })
         col.addView(card)
-        col.addView(Ui.spacer(this, 6))
+        col.addView(Ui.spacer(this, 8))
 
+        val ft = Ui.sectionTitle(this, "Remembered facts")
+        col.addView(ft, Ui.lp(LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT, mB = Ui.dp(this, 8)))
         listBox = Ui.col(this)
         col.addView(listBox)
 
@@ -117,11 +120,13 @@ class MemoryActivity : Activity() {
             listBox.addView(Ui.muted(this, "Nothing remembered yet.", 14f))
             return
         }
-        for (f in facts) {
+        // The facts as ONE grouped card, a hairline between them.
+        val card = Ui.listCard(this)
+        facts.forEachIndexed { i, f ->
+            if (i > 0) card.addView(Ui.rowDivider(this, 16))
             val row = Ui.row(this)
-            row.background = Ui.rounded(this, Ui.SURFACE, 14, Ui.STROKE)
-            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 6), Ui.dp(this, 11))
-            row.layoutParams = Ui.matchWrap(0, Ui.dp(this, 8))
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 11), Ui.dp(this, 6), Ui.dp(this, 11))
+            row.layoutParams = Ui.matchWrap()
             val tv: TextView = Ui.text(this, f.text, 15.5f, Ui.TEXT)
             row.addView(tv, Ui.lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight = 1f))
             val del = Ui.iconBtn(this, R.drawable.ic_delete, Ui.ERROR_TEXT, 20, 44) {
@@ -135,7 +140,8 @@ class MemoryActivity : Activity() {
             }
             del.contentDescription = "Forget this"
             row.addView(del)
-            listBox.addView(row)
+            card.addView(row)
         }
+        listBox.addView(card)
     }
 }
