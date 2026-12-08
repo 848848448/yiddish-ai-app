@@ -61,7 +61,10 @@ import kotlin.concurrent.thread
  * phone, next to the chat answer. Saying "געדענק אַז…" in a chat
  * saves a fact to the cross-chat memory on the server (the Memory
  * screen in the drawer lists and deletes those facts). The drawer
- * also manages the chats themselves: a search field filters them,
+ * also opens our own Dictionary — every word ever looked up, kept
+ * on the server — and the empty state carries its Word of the Day
+ * card when the day's entry exists. The drawer
+ * manages the chats themselves too: a search field filters them,
  * and a long-press renames, pins, shares or deletes one. The
  * gallery can send up to three photos in one turn — each is read,
  * and one answer covers them all. Assistant answers render
@@ -91,6 +94,16 @@ class MainActivity : Activity() {
     private lateinit var drawerList: LinearLayout
     private lateinit var scrim: View
     private var emptyState: LinearLayout? = null
+
+    /**
+     * The Word of the Day entry, fetched once for the empty state
+     * and cached here so re-renders show the card at once without
+     * refetching. Null until a fetch lands — and stays null when
+     * the fetch fails (the day's word not yet generated), in which
+     * case the empty state simply has no card.
+     */
+    private var wotdEntry: Api.WordEntry? = null
+    private var wotdFetching = false
 
     /** The drawer's search text; refreshDrawerList filters by it (title or any message). */
     private var drawerQuery = ""
@@ -450,6 +463,20 @@ class MainActivity : Activity() {
         divWrap.addView(Ui.hairline(this))
         drawer.addView(divWrap)
 
+        val dc = Ui.row(this)
+        dc.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
+        dc.addView(Ui.icon(this, R.drawable.ic_book, Ui.TEXT, 21))
+        val dct = Ui.text(this, "Dictionary", 15f, Ui.TEXT)
+        dct.setPadding(Ui.dp(this, 10), 0, 0, 0)
+        dc.addView(dct)
+        dc.isClickable = true
+        dc.setOnClickListener {
+            closeDrawer()
+            startActivity(Intent(this, DictionaryActivity::class.java))
+        }
+        drawer.addView(dc)
+        drawer.addView(drawerDivider())
+
         val mm = Ui.row(this)
         mm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 6))
         mm.addView(Ui.icon(this, R.drawable.ic_memory, Ui.TEXT, 21))
@@ -759,8 +786,65 @@ class MainActivity : Activity() {
             val chip = Ui.chip(this, q) { sendUser(q) }
             box.addView(chip, Ui.lp(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, mB = Ui.dp(this, 10)))
         }
+        // The Word of the Day card, under the chips — only once an
+        // entry exists; while the fetch is out (or has failed)
+        // there is simply nothing here, exactly as before.
+        val wotd = wotdEntry
+        if (wotd != null) box.addView(buildWotdCard(wotd)) else fetchWordOfDay(box)
         messagesBox.addView(box)
         emptyState = box
+    }
+
+    /**
+     * Fetch the Word of the Day for this empty state, once per
+     * show; the entry is cached in [wotdEntry], so a rebuilt empty
+     * state paints the card at once. Every failure is silent: no
+     * card, no placeholder, no error — the empty state just stays
+     * what it was.
+     */
+    private fun fetchWordOfDay(box: LinearLayout) {
+        if (wotdFetching || wotdEntry != null) return
+        wotdFetching = true
+        Api.wordOfDay { entry ->
+            runOnUiThread {
+                wotdFetching = false
+                if (entry == null || isFinishing) return@runOnUiThread
+                wotdEntry = entry
+                // Paint it only if this empty state is still the
+                // one on screen — a chat may have started since.
+                if (emptyState === box) box.addView(buildWotdCard(entry))
+            }
+        }
+    }
+
+    /**
+     * The Word of the Day card: the small label, the word, its
+     * English translation and the example sentence. A tap opens
+     * the Dictionary screen on this word's full entry.
+     */
+    private fun buildWotdCard(entry: Api.WordEntry): View {
+        val wrap = Ui.col(this)
+        wrap.layoutParams = Ui.matchWrap()
+        wrap.addView(Ui.spacer(this, 16))
+        val card = Ui.card(this)
+        card.addView(Ui.text(this, "WORD OF THE DAY", 12f, Ui.ACCENT, true))
+        card.addView(Ui.spacer(this, 6))
+        card.addView(Ui.text(this, entry.word, 22f, Ui.TEXT, true))
+        if (entry.english.isNotBlank()) {
+            card.addView(Ui.muted(this, entry.english, 14f))
+        }
+        if (entry.example.isNotBlank()) {
+            card.addView(Ui.spacer(this, 8))
+            card.addView(Ui.text(this, entry.example, 15f, Ui.TEXT))
+        }
+        card.isClickable = true
+        card.setOnClickListener {
+            val i = Intent(this, DictionaryActivity::class.java)
+            i.putExtra("word", entry.word)
+            startActivity(i)
+        }
+        wrap.addView(card)
+        return wrap
     }
 
     private fun hideEmptyState() {

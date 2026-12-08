@@ -49,6 +49,12 @@ import kotlin.concurrent.thread
  *    pairs themselves. These are plain database reads on the
  *    server (no AI), so they answer even when the daily brain
  *    budget is used up.
+ *  - GET  /api/word?w=<word> -> {entry, saved} — our own Yiddish
+ *    dictionary, kept on the server: a word is asked of the brain
+ *    once, then served from the collection forever (saved:true).
+ *    GET /api/words -> {words: [{word, english}]} lists what the
+ *    collection holds so far, and GET /api/wordoftheday ->
+ *    {entry} is the day's word for the chat's welcome screen.
  *
  * The backend runs on a free daily neuron budget. When it runs out,
  * requests fail with a body naming the daily allocation (error 4006
@@ -617,6 +623,119 @@ object Api {
                 }
             } catch (e: Exception) { ok = false }
             cb(ok)
+        }
+    }
+
+    /** One dictionary entry: the word, its Yiddish meaning, the English translation, an example sentence, and similar words worth a tap. */
+    class WordEntry(
+        val word: String,
+        val meaning: String,
+        val english: String,
+        val example: String,
+        val similar: List<String>
+    )
+
+    /** One line of the dictionary index: a collected word and its English translation. */
+    class WordRef(val word: String, val english: String)
+
+    /** The server's entry JSON -> a [WordEntry]; null when the shape is unusable. */
+    private fun parseEntry(j: JSONObject?): WordEntry? {
+        if (j == null) return null
+        val word = j.optString("word", "")
+        val meaning = j.optString("meaning", "")
+        if (word.isBlank() || meaning.isBlank()) return null
+        val similar = mutableListOf<String>()
+        val arr = j.optJSONArray("similar")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotBlank()) similar.add(s)
+            }
+        }
+        return WordEntry(word, meaning, j.optString("english", ""), j.optString("example", ""), similar)
+    }
+
+    /**
+     * Look one Yiddish word up in our own dictionary: GET
+     * /api/word?w=<word> -> {entry, saved}. A word the collection
+     * already holds comes straight back; a new word is asked of
+     * the brain once and kept — so a first lookup can fail on the
+     * free daily budget exactly like a chat can, and [noteFailure]
+     * is wired the same way as [doc]'s so the Dictionary screen
+     * can show the same plain limit line. cb(null) on any failure.
+     */
+    fun word(w: String, handle: Handle, cb: (WordEntry?) -> Unit) {
+        thread {
+            resetFailure()
+            var entry: WordEntry? = null
+            try {
+                val path = "/api/word?w=" + java.net.URLEncoder.encode(w, "UTF-8")
+                val c = URL(BASE + path).openConnection() as HttpURLConnection
+                handle.conn = c
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 45000
+                if (c.responseCode in 200..299) {
+                    entry = parseEntry(JSONObject(c.inputStream.bufferedReader().readText()).optJSONObject("entry"))
+                } else noteFailure(c)
+            } catch (e: Exception) { entry = null }
+            if (!handle.cancelled) cb(entry)
+        }
+    }
+
+    /**
+     * The dictionary so far: GET /api/words -> {words: [{word,
+     * english}]}, newest first — every word anyone has looked up
+     * and the collection kept. A plain database read on the
+     * server (no AI). cb(null) on any failure. Fire-and-forget:
+     * no Handle, like [memoryList].
+     */
+    fun wordsList(cb: (List<WordRef>?) -> Unit) {
+        thread {
+            var out: List<WordRef>? = null
+            try {
+                val c = URL(BASE + "/api/words").openConnection() as HttpURLConnection
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                if (c.responseCode in 200..299) {
+                    val arr = JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("words")
+                    val list = mutableListOf<WordRef>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val w = o.optString("word", "")
+                            if (w.isBlank()) continue
+                            list.add(WordRef(w, o.optString("english", "")))
+                        }
+                    }
+                    out = list
+                }
+            } catch (e: Exception) { out = null }
+            cb(out)
+        }
+    }
+
+    /**
+     * The Word of the Day: GET /api/wordoftheday -> {entry} — one
+     * word per day, from the same collection. Until the day's word
+     * has been generated this can fail (the brain's daily budget),
+     * and the caller treats every failure the same way: cb(null)
+     * and the welcome screen simply shows no card. Deliberately no
+     * [noteFailure] here — this fetch must stay silent and never
+     * colour a later chat error. Fire-and-forget: no Handle, like
+     * [wordsList].
+     */
+    fun wordOfDay(cb: (WordEntry?) -> Unit) {
+        thread {
+            var entry: WordEntry? = null
+            try {
+                val c = URL(BASE + "/api/wordoftheday").openConnection() as HttpURLConnection
+                c.requestMethod = "GET"
+                c.connectTimeout = 15000; c.readTimeout = 45000
+                if (c.responseCode in 200..299) {
+                    entry = parseEntry(JSONObject(c.inputStream.bufferedReader().readText()).optJSONObject("entry"))
+                }
+            } catch (e: Exception) { entry = null }
+            cb(entry)
         }
     }
 }
